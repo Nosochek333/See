@@ -695,7 +695,13 @@ class ScreenCardDetector:
                 # rather than the fused parent so portrait ink cannot become
                 # a false rank.
                 fragments: list[dict[str, Any]] = []
-                if native_widescreen and area >= 380 and (glyph_w >= 24 or glyph_h >= 36):
+                if (
+                    native_widescreen
+                    and x >= width * 0.50
+                    and area >= 300
+                    and glyph_h >= 32
+                    and glyph_w >= 22
+                ):
                     local_mask = mask[
                         y_local:y_local + glyph_h,
                         x_local:x_local + glyph_w,
