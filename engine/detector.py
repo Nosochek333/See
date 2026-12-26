@@ -1226,7 +1226,24 @@ class ScreenCardDetector:
                     pair[current_key] = candidate
                     pair[angle_key] = adjusted_angle
 
+        # The isolated top-left fragment of a face-card index is already
+        # aligned to the screen crop. Small deskew rotations can distort the
+        # open tail of Q and make HOG prefer K by only a few confidence points.
+        # Keep the raw Q prediction when that narrow margin is not decisive.
         for pair in pair_predictions:
+            rank_component = raw_components[pair["rank_index"]]
+            if rank_component.get("fragment_kind") == "top_left_prefix":
+                raw_rank = templates.classify_rank(rank_component["crop"])
+                best_rank, best_confidence = pair["rank_result"]
+                if (
+                    raw_rank[0] == "Q"
+                    and raw_rank[1] >= 0.53
+                    and best_rank != "Q"
+                    and best_confidence - raw_rank[1] <= 0.08
+                ):
+                    pair["rank_result"] = raw_rank
+                    pair["rank_angle"] = 0.0
+
             pair["deskew_angle_degrees"] = (
                 pair["rank_angle"] + pair["suit_angle"]
             ) / 2.0
