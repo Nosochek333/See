@@ -1033,12 +1033,10 @@ class ScreenCardDetector:
             "white_surface_ratio": round(white_ratio, 4),
         }, False, False
 
-    def analyze(
-        self, frame: np.ndarray, executor: Executor | None = None
-    ) -> tuple[list[CardDetection], dict[str, Any], dict[str, np.ndarray]]:
-        """Return detections, machine-readable diagnostics, and masks for F9 reports."""
+    def prepare_frame(self, frame: np.ndarray) -> PreparedAnalysis:
+        """Stage 1: resize the screen and build reusable masks/scene metadata."""
         if frame is None or frame.size == 0:
-            return [], {"error": "empty_frame", "frame_shape": None, "masks": {}, "candidates": []}, {}
+            raise ValueError("empty_frame")
 
         analysis_started = time.perf_counter()
         height, width = frame.shape[:2]
@@ -1061,13 +1059,19 @@ class ScreenCardDetector:
         debug_masks["working_frame"] = small
         green_bounds_small = self._green_table_bounds(small)
         green_bounds_full = (
-            [int(round(green_bounds_small[0] / scale)), int(round(green_bounds_small[1] / scale))]
+            [
+                int(round(green_bounds_small[0] / scale)),
+                int(round(green_bounds_small[1] / scale)),
+            ]
             if green_bounds_small is not None else None
         )
-
         preprocess_finished = time.perf_counter()
+
         diagnostics: dict[str, Any] = {
-            "frame_shape": [int(height), int(width), int(frame.shape[2]) if frame.ndim == 3 else 1],
+            "frame_shape": [
+                int(height), int(width),
+                int(frame.shape[2]) if frame.ndim == 3 else 1,
+            ],
             "working_shape": [int(sh), int(sw)],
             "scale": round(float(scale), 5),
             "processing_width": int(self.config.processing_width),
@@ -1086,18 +1090,40 @@ class ScreenCardDetector:
             "recognized": [],
             "timings_ms": {},
         }
+        return PreparedAnalysis(
+            frame=frame,
+            scale=scale,
+            green_bounds_full=green_bounds_full,
+            min_area=min_area,
+            max_area=max_area,
+            masks=masks,
+            diagnostics=diagnostics,
+            debug_masks=debug_masks,
+            analysis_started=analysis_started,
+            preprocess_finished=preprocess_finished,
+        )
 
-        mask_jobs = list(masks)
+    def extract_candidates(
+        self,
+        prepared: PreparedAnalysis,
+        executor: Executor | None = None,
+    ) -> CandidateAnalysis:
+        """Stage 2: extract contours, rank candidates and deduplicate geometry."""
+        diagnostics = prepared.diagnostics
+        mask_jobs = list(prepared.masks)
         if executor is not None and len(mask_jobs) > 1:
             scanned_masks = list(executor.map(
                 lambda item: self._extract_mask_candidates(
-                    item[0], item[1], scale, min_area, max_area
+                    item[0], item[1], prepared.scale,
+                    prepared.min_area, prepared.max_area,
                 ),
                 mask_jobs,
             ))
         else:
             scanned_masks = [
-                self._extract_mask_candidates(name, mask, scale, min_area, max_area)
+                self._extract_mask_candidates(
+                    name, mask, prepared.scale, prepared.min_area, prepared.max_area
+                )
                 for name, mask in mask_jobs
             ]
 
@@ -1131,13 +1157,33 @@ class ScreenCardDetector:
 
         selected_ids = {id(item) for item in selected}
         for candidate in found:
-            if id(candidate) not in selected_ids and candidate["diagnostic"]["status"] == "pending_dedup":
+            if (
+                id(candidate) not in selected_ids
+                and candidate["diagnostic"]["status"] == "pending_dedup"
+            ):
                 candidate["diagnostic"]["status"] = "max_candidates_limit"
 
         diagnostics["candidates_after_dedup"] = len(selected)
         # Include the strongest 250 shape candidates for useful but bounded F9 reports.
         diagnostics["candidates"] = [item["diagnostic"] for item in found[:250]]
-        contours_finished = time.perf_counter()
+        return CandidateAnalysis(
+            prepared=prepared,
+            selected=selected,
+            contours_finished=time.perf_counter(),
+        )
+
+    def recognize_candidates(
+        self,
+        candidate_frame: CandidateAnalysis,
+        executor: Executor | None = None,
+    ) -> tuple[list[CardDetection], dict[str, Any], dict[str, np.ndarray]]:
+        """Stage 3: recognize card glyphs, detect hand indices and merge results."""
+        prepared = candidate_frame.prepared
+        frame = prepared.frame
+        green_bounds_full = prepared.green_bounds_full
+        diagnostics = prepared.diagnostics
+        debug_masks = prepared.debug_masks
+        selected = candidate_frame.selected
 
         jobs = list(enumerate(selected))
 
@@ -1151,15 +1197,9 @@ class ScreenCardDetector:
             recognized_jobs = [recognize_job(job) for job in jobs]
 
         results: list[CardDetection] = []
-        filtered_outside_table = 0
-        filtered_non_card_surface = 0
         for detection, report, outside_table, non_card in recognized_jobs:
             if detection is not None:
                 results.append(detection)
-            if outside_table:
-                filtered_outside_table += 1
-            if non_card:
-                filtered_non_card_surface += 1
             diagnostics["recognized"].append(report)
         full_cards_finished = time.perf_counter()
 
@@ -1185,7 +1225,10 @@ class ScreenCardDetector:
                     polygon, (float(center[0]), float(center[1])), False
                 ) >= 0
                 x1, y1, x2, y2 = old.bbox
-                inside_bbox = x1 - 5 <= center[0] <= x2 + 5 and y1 - 5 <= center[1] <= y2 + 5
+                inside_bbox = (
+                    x1 - 5 <= center[0] <= x2 + 5
+                    and y1 - 5 <= center[1] <= y2 + 5
+                )
                 if inside_quad or inside_bbox:
                     same_card = old.rank == fan_item.rank and old.suit == fan_item.suit
                     area = max(1.0, float((x2 - x1) * (y2 - y1)))
@@ -1197,14 +1240,16 @@ class ScreenCardDetector:
                 old = merged_results[match_index]
                 same_card = old.rank == fan_item.rank and old.suit == fan_item.suit
                 if same_card and fan_item.confidence > old.confidence:
-                    # Keep the more useful whole-card outline but upgrade its
-                    # label confidence using the exposed fan index.
+                    # Keep the full-card outline but upgrade the label using
+                    # the exposed index. Preserve its index anchor for future merges.
                     merged_results[match_index] = CardDetection(
-                        rank=fan_item.rank, suit=fan_item.suit,
+                        rank=fan_item.rank,
+                        suit=fan_item.suit,
                         confidence=fan_item.confidence,
                         rank_confidence=fan_item.rank_confidence,
                         suit_confidence=fan_item.suit_confidence,
-                        quad=old.quad, bbox=old.bbox,
+                        quad=old.quad,
+                        bbox=old.bbox,
                         anchor=fan_item.anchor,
                     )
                     fan_replaced += 1
@@ -1221,8 +1266,6 @@ class ScreenCardDetector:
                 fan_added += 1
                 fan_item_status = "recognized"
 
-            # Pair reports are kept in the same order as the greedily selected
-            # fan results, so the status is attached to the matching item.
             for report in fan_diagnostics.get("candidates", []):
                 if (
                     report.get("rank") == fan_item.rank
@@ -1243,11 +1286,13 @@ class ScreenCardDetector:
                 "replaced_mismatched_full_card", "duplicate_full_card",
             }:
                 continue
-            fan_quad = self._axis_aligned_quad(tuple(fan_item["bbox"]))
+            fan_quad = fan_item.get("card_quad") or [
+                list(point) for point in self._axis_aligned_quad(tuple(fan_item["bbox"]))
+            ]
             diagnostics["candidates"].append({
                 "mask": "fan-index",
                 "bbox": fan_item["bbox"],
-                "quad": [list(point) for point in fan_quad],
+                "quad": fan_quad,
                 "status": "selected_for_recognition",
                 "recognition_status": fan_item["status"],
                 "recognized_rank": fan_item["rank"],
@@ -1258,20 +1303,39 @@ class ScreenCardDetector:
                 "rank_component_bbox": fan_item["rank_bbox"],
                 "suit_component_bbox": fan_item["suit_bbox"],
                 "fan_angle_degrees": fan_item["angle_degrees"],
+                "index_bbox": fan_item.get("index_bbox"),
             })
 
         fan_finished = time.perf_counter()
         diagnostics["timings_ms"] = {
-            "preprocess": round((preprocess_finished - analysis_started) * 1000.0, 2),
-            "contours_and_dedup": round((contours_finished - preprocess_finished) * 1000.0, 2),
-            "full_cards": round((full_cards_finished - contours_finished) * 1000.0, 2),
+            "preprocess": round(
+                (prepared.preprocess_finished - prepared.analysis_started) * 1000.0, 2
+            ),
+            "contours_and_dedup": round(
+                (candidate_frame.contours_finished - prepared.preprocess_finished) * 1000.0, 2
+            ),
+            "full_cards": round(
+                (full_cards_finished - candidate_frame.contours_finished) * 1000.0, 2
+            ),
             "fan_and_merge": round((fan_finished - full_cards_finished) * 1000.0, 2),
-            "total": round((fan_finished - analysis_started) * 1000.0, 2),
+            "total": round((fan_finished - prepared.analysis_started) * 1000.0, 2),
         }
-        results = merged_results
-        diagnostics["detections"] = len(results)
-        results.sort(key=lambda item: (item.bbox[0], item.bbox[1]))
-        return results, diagnostics, debug_masks
+        merged_results.sort(key=lambda item: (item.bbox[0], item.bbox[1]))
+        diagnostics["detections"] = len(merged_results)
+        return merged_results, diagnostics, debug_masks
+
+    def analyze(
+        self, frame: np.ndarray, executor: Executor | None = None
+    ) -> tuple[list[CardDetection], dict[str, Any], dict[str, np.ndarray]]:
+        """Synchronous compatibility API implemented through the three stages."""
+        if frame is None or frame.size == 0:
+            return [], {
+                "error": "empty_frame", "frame_shape": None,
+                "masks": {}, "candidates": [],
+            }, {}
+        prepared = self.prepare_frame(frame)
+        candidates = self.extract_candidates(prepared, executor=executor)
+        return self.recognize_candidates(candidates, executor=executor)
 
     def detect(self, frame: np.ndarray) -> list[CardDetection]:
         """Backward-compatible simple detection API used by tests and integrations."""
