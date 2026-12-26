@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import inspect
 import logging
+import os
 import queue
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -14,6 +17,17 @@ from .screen_capture import ScreenFrame, capture_screen
 
 
 logger = logging.getLogger("card_screen_vision.worker")
+
+
+def _accepts_keyword(function, keyword: str) -> bool:
+    try:
+        parameters = inspect.signature(function).parameters.values()
+        return any(
+            item.name == keyword or item.kind == inspect.Parameter.VAR_KEYWORD
+            for item in parameters
+        )
+    except (TypeError, ValueError):
+        return False
 
 
 @dataclass
@@ -29,15 +43,15 @@ class WorkerResult:
     capture_fps: float = 0.0
     hand_fps: float = 0.0
     full_fps: float = 0.0
+    processing_ms: float = 0.0
     frame_sequence: int = 0
 
 
 class CaptureWorker(threading.Thread):
-    """Latest-frame capture with independent hand and full-card recognition loops.
+    """Three independent stages: fast capture, exposed hand-index scan and full-card scan.
 
-    Capturing never waits for recognition. Slow recognition workers always drop
-    obsolete frames and process the newest available image instead of building
-    a latency queue.
+    Every recognition loop pulls the newest available frame. Old frames are
+    dropped, so a slow full-card scan never blocks the live hand recognizer.
     """
 
     def __init__(
@@ -60,7 +74,25 @@ class CaptureWorker(threading.Thread):
         self.last_frame = None
         self.paused = False
 
-        self._legacy = not callable(getattr(detector, "analyze_hand", None))
+        configured_workers = getattr(getattr(detector, "config", None), "recognition_workers", None)
+        logical_cpus = os.cpu_count() or 8
+        self.recognition_workers = max(2, min(12, int(configured_workers or min(6, logical_cpus))))
+        hand_workers = max(1, min(4, self.recognition_workers // 2))
+        full_workers = max(1, self.recognition_workers - hand_workers)
+        self._hand_executor = ThreadPoolExecutor(
+            max_workers=hand_workers, thread_name_prefix="HandGlyphCPU"
+        )
+        self._full_executor = ThreadPoolExecutor(
+            max_workers=full_workers, thread_name_prefix="FullCardCPU"
+        )
+
+        self._has_hand_detector = callable(getattr(detector, "analyze_hand", None))
+        analyze = getattr(detector, "analyze", None)
+        analyze_hand = getattr(detector, "analyze_hand", None)
+        self._analyze_accepts_include_fan = callable(analyze) and _accepts_keyword(analyze, "include_fan")
+        self._analyze_accepts_executor = callable(analyze) and _accepts_keyword(analyze, "executor")
+        self._hand_accepts_executor = callable(analyze_hand) and _accepts_keyword(analyze_hand, "executor")
+
         self._frame_lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._latest_frame: ScreenFrame | None = None
@@ -127,14 +159,11 @@ class CaptureWorker(threading.Thread):
             if not matches:
                 continue
             hand_index, _overlap = max(
-                matches,
-                key=lambda pair: (hand[pair[0]].confidence, pair[1]),
+                matches, key=lambda pair: (hand[pair[0]].confidence, pair[1])
             )
             hand_item = hand[hand_index]
             consumed_hand.add(hand_index)
             if hand_item.rank != full_item.rank or hand_item.suit != full_item.suit:
-                # The fan reader sees the original exposed index directly. Prefer
-                # it when confidence is comparable; keep the full-card geometry.
                 if hand_item.confidence >= full_item.confidence - 0.04:
                     combined[full_index] = CardDetection(
                         rank=hand_item.rank,
@@ -162,17 +191,17 @@ class CaptureWorker(threading.Thread):
         combined.sort(key=lambda item: (item.bbox[0], item.bbox[1]))
         return combined
 
-    def _build_result(self, *, source: str) -> WorkerResult | None:
+    def _build_result(self, processing_ms: float = 0.0) -> WorkerResult | None:
         with self._frame_lock:
             shot = self._latest_frame
             sequence = self._frame_sequence
+            capture_fps = self._capture_fps
         if shot is None:
             return None
 
         with self._state_lock:
             hand_state = self._hand_result
             full_state = self._full_result
-            capture_fps = self._capture_fps
             hand_fps = self._hand_fps
             full_fps = self._full_fps
 
@@ -201,131 +230,123 @@ class CaptureWorker(threading.Thread):
 
         if hand_state and hand_state[3] >= (full_state[3] if full_state else -1):
             diagnostics.update(hand_state[1])
-            diagnostics["pipeline"] = {
-                **diagnostics["pipeline"],
-                "capture_fps": round(capture_fps, 2),
-                "hand_fps": round(hand_fps, 2),
-                "full_scan_fps": round(full_fps, 2),
-            }
             debug_masks.update(hand_state[2])
         elif full_state:
             diagnostics.update(full_state[1])
-            diagnostics["pipeline"] = {
-                **diagnostics["pipeline"],
-                "capture_fps": round(capture_fps, 2),
-                "hand_fps": round(hand_fps, 2),
-                "full_scan_fps": round(full_fps, 2),
-            }
             debug_masks.update(full_state[2])
 
+        diagnostics["pipeline"] = {
+            **diagnostics.get("pipeline", {}),
+            "capture_fps": round(capture_fps, 2),
+            "hand_fps": round(hand_fps, 2),
+            "full_scan_fps": round(full_fps, 2),
+        }
+        diagnostics["detections"] = len(detections)
         if hand_state:
             diagnostics["hand_detections"] = [
-                {"rank": item.rank, "suit": item.suit, "confidence": round(item.confidence, 4), "bbox": list(item.bbox)}
+                {
+                    "rank": item.rank,
+                    "suit": item.suit,
+                    "confidence": round(float(item.confidence), 4),
+                    "bbox": list(item.bbox),
+                }
                 for item in hand_state[0]
             ]
             diagnostics["fan_index"] = hand_state[1].get("fan_index", {})
         if full_state:
             diagnostics["full_detections"] = [
-                {"rank": item.rank, "suit": item.suit, "confidence": round(item.confidence, 4), "bbox": list(item.bbox)}
+                {
+                    "rank": item.rank,
+                    "suit": item.suit,
+                    "confidence": round(float(item.confidence), 4),
+                    "bbox": list(item.bbox),
+                }
                 for item in full_state[0]
             ]
 
-        elapsed = 1.0 / max(1.0, hand_fps, full_fps)
         return WorkerResult(
             detections=detections,
             frame=shot.bgr,
             origin_x=shot.origin_x,
             origin_y=shot.origin_y,
-            fps=max(capture_fps, hand_fps, full_fps),
+            fps=max(hand_fps, full_fps),
             diagnostics=diagnostics,
             debug_masks=debug_masks,
             capture_fps=capture_fps,
             hand_fps=hand_fps,
             full_fps=full_fps,
+            processing_ms=processing_ms,
             frame_sequence=sequence,
         )
 
-    def _log_diagnostics(self, result: WorkerResult, elapsed: float) -> None:
-        now = time.monotonic()
-        if now - self._last_log_at < 2.0:
-            return
-        self._last_log_at = now
-        diag = result.diagnostics
-        pipeline = diag.get("pipeline", {})
-        fan = diag.get("fan_index", {})
-        logger.info(
-            "Конвейер: захват=%.1f кадр/с; распознавание руки=%.1f кадр/с; "
-            "полный поиск=%.1f кадр/с; обнаружено=%d; последовательность=%d",
-            result.capture_fps,
-            result.hand_fps,
-            result.full_fps,
-            len(result.detections),
-            result.frame_sequence,
-        )
-        if fan:
-            logger.info(
-                "Рука: область=%s; компонентов=%s; пар=%s; карт=%s; отклонено=%s",
-                fan.get("search_region"),
-                fan.get("components", 0),
-                fan.get("pair_candidates", 0),
-                fan.get("accepted", 0),
-                fan.get("rejected", 0),
-            )
-
-    def _set_rate(self, attr: str, started_at: float, count: int) -> None:
-        elapsed = time.monotonic() - started_at
-        if elapsed >= 1.0:
-            rate = count / elapsed
-            with self._state_lock:
-                setattr(self, attr, rate)
+    @staticmethod
+    def _smooth_rate(previous: float, last_at: float | None, now: float) -> tuple[float, float]:
+        if last_at is None:
+            return previous, now
+        instant = 1.0 / max(0.0001, now - last_at)
+        updated = instant if previous <= 0.0 else previous * 0.70 + instant * 0.30
+        return updated, now
 
     def _capture_loop(self) -> None:
-        logger.info("Поток быстрого захвата запущен; целевой интервал=%.1f мс", self.interval * 1000.0)
-        period_start = time.monotonic()
-        count = 0
+        logger.info(
+            "Поток быстрого захвата запущен; целевой интервал=%.1f мс",
+            self.interval * 1000.0,
+        )
+        last_capture_at: float | None = None
         next_tick = time.perf_counter()
         while not self.stop_event.is_set():
             if self.paused:
-                self.stop_event.wait(0.05)
+                self.stop_event.wait(0.02)
                 next_tick = time.perf_counter()
                 continue
-            started = time.perf_counter()
+            cycle_started = time.perf_counter()
             try:
-                shot = capture_screen()
-                self.last_frame = shot.bgr
+                shot: ScreenFrame = capture_screen()
+                captured_at = time.perf_counter()
                 with self._frame_lock:
+                    self._capture_fps, last_capture_at = self._smooth_rate(
+                        self._capture_fps, last_capture_at, captured_at
+                    )
                     self._latest_frame = shot
                     self._frame_sequence += 1
-                count += 1
-                self._set_rate("_capture_fps", period_start, count)
-                if time.monotonic() - period_start >= 1.0:
-                    period_start = time.monotonic()
-                    count = 0
+                    self.last_frame = shot.bgr
+                self._last_error = ""
             except Exception as exc:
                 message = f"{type(exc).__name__}: {exc}"
                 if message != self._last_error:
-                    logger.exception("Ошибка быстрого захвата рабочего стола")
+                    logger.exception("Ошибка быстрого захвата экрана")
                     self._last_error = message
-
+                self._publish(
+                    WorkerResult(
+                        detections=[],
+                        frame=None,
+                        origin_x=0,
+                        origin_y=0,
+                        fps=0.0,
+                        error=message,
+                    )
+                )
             next_tick += self.interval
             delay = next_tick - time.perf_counter()
             if delay > 0:
                 self.stop_event.wait(delay)
             else:
-                # Do not try to catch up with missed deadlines.
                 next_tick = time.perf_counter()
         logger.info("Поток быстрого захвата остановлен")
 
     def _hand_loop(self) -> None:
-        logger.info("Поток распознавания руки запущен; целевой интервал=%.1f мс", self.hand_interval * 1000.0)
+        logger.info(
+            "Поток распознавания руки запущен; целевой интервал=%.1f мс; CPU-потоков=%d",
+            self.hand_interval * 1000.0,
+            getattr(self._hand_executor, "_max_workers", 1),
+        )
         last_sequence = 0
-        period_start = time.monotonic()
-        count = 0
-        next_tick = time.perf_counter()
+        last_finished_at: float | None = None
+        next_tick = time.perf_counter() - self.hand_interval
         while not self.stop_event.is_set():
             if self.paused:
-                self.stop_event.wait(0.05)
-                next_tick = time.perf_counter()
+                self.stop_event.wait(0.02)
+                next_tick = time.perf_counter() - self.hand_interval
                 continue
             next_tick += self.hand_interval
             delay = next_tick - time.perf_counter()
@@ -337,39 +358,44 @@ class CaptureWorker(threading.Thread):
                 sequence = self._frame_sequence
             if shot is None or sequence == last_sequence:
                 continue
+
             started = time.perf_counter()
             try:
-                detections, diagnostics, masks = self.detector.analyze_hand(shot.bgr)
+                if self._hand_accepts_executor:
+                    detections, diagnostics, masks = self.detector.analyze_hand(
+                        shot.bgr, executor=self._hand_executor
+                    )
+                else:
+                    detections, diagnostics, masks = self.detector.analyze_hand(shot.bgr)
                 last_sequence = sequence
-                elapsed = max(0.0001, time.perf_counter() - started)
-                count += 1
+                finished_at = time.perf_counter()
+                elapsed_ms = (finished_at - started) * 1000.0
                 with self._state_lock:
+                    self._hand_fps, last_finished_at = self._smooth_rate(
+                        self._hand_fps, last_finished_at, finished_at
+                    )
                     self._hand_result = (detections, diagnostics, masks, sequence)
-                    self._hand_fps = 1.0 / elapsed if count == 1 else self._hand_fps * 0.75 + (1.0 / elapsed) * 0.25
-                if time.monotonic() - period_start >= 1.0:
-                    with self._state_lock:
-                        self._hand_fps = count / max(0.001, time.monotonic() - period_start)
-                    period_start = time.monotonic()
-                    count = 0
-                result = self._build_result(source="hand")
+                result = self._build_result(elapsed_ms)
                 if result is not None:
                     self._publish(result)
-                    self._log_diagnostics(result, elapsed)
-            except Exception as exc:
+                    self._log_result(result, elapsed_ms)
+            except Exception:
                 logger.exception("Ошибка распознавания карт в руке")
-                self._last_error = f"{type(exc).__name__}: {exc}"
         logger.info("Поток распознавания руки остановлен")
 
     def _full_loop(self) -> None:
-        logger.info("Поток полного распознавания запущен; целевой интервал=%.1f мс", self.full_scan_interval * 1000.0)
+        logger.info(
+            "Поток полного распознавания запущен; целевой интервал=%.1f мс; CPU-потоков=%d",
+            self.full_scan_interval * 1000.0,
+            getattr(self._full_executor, "_max_workers", 1),
+        )
         last_sequence = 0
-        period_start = time.monotonic()
-        count = 0
-        next_tick = time.perf_counter()
+        last_finished_at: float | None = None
+        next_tick = time.perf_counter() - self.full_scan_interval
         while not self.stop_event.is_set():
             if self.paused:
-                self.stop_event.wait(0.05)
-                next_tick = time.perf_counter()
+                self.stop_event.wait(0.02)
+                next_tick = time.perf_counter() - self.full_scan_interval
                 continue
             next_tick += self.full_scan_interval
             delay = next_tick - time.perf_counter()
@@ -381,87 +407,87 @@ class CaptureWorker(threading.Thread):
                 sequence = self._frame_sequence
             if shot is None or sequence == last_sequence:
                 continue
-            started = time.perf_counter()
-            try:
-                detections, diagnostics, masks = self.detector.analyze(shot.bgr, include_fan=False)
-                last_sequence = sequence
-                elapsed = max(0.0001, time.perf_counter() - started)
-                count += 1
-                with self._state_lock:
-                    self._full_result = (detections, diagnostics, masks, sequence)
-                    self._full_fps = count / max(0.001, time.monotonic() - period_start)
-                if time.monotonic() - period_start >= 1.0:
-                    period_start = time.monotonic()
-                    count = 0
-                result = self._build_result(source="full")
-                if result is not None:
-                    self._publish(result)
-            except Exception:
-                logger.exception("Ошибка полного распознавания карт на столе")
-        logger.info("Поток полного распознавания остановлен")
 
-    def _run_legacy(self) -> None:
-        """Synchronous compatibility path for older detector integrations and tests."""
-        logger.info("Запущен совместимый однопоточный режим; интервал=%d мс", int(self.interval * 1000))
-        last_log_at = 0.0
-        while not self.stop_event.is_set():
-            if self.paused:
-                self.stop_event.wait(0.10)
-                continue
             started = time.perf_counter()
             try:
-                shot: ScreenFrame = capture_screen()
-                self.last_frame = shot.bgr
-                if hasattr(self.detector, "analyze"):
-                    detections, diagnostics, debug_masks = self.detector.analyze(shot.bgr)
+                analyze = getattr(self.detector, "analyze", None)
+                if callable(analyze):
+                    kwargs: dict[str, Any] = {}
+                    if self._analyze_accepts_include_fan:
+                        kwargs["include_fan"] = False
+                    if self._analyze_accepts_executor:
+                        kwargs["executor"] = self._full_executor
+                    detections, diagnostics, masks = analyze(shot.bgr, **kwargs)
                 else:
                     detections = self.detector.detect(shot.bgr)
-                    diagnostics, debug_masks = {}, {}
-                elapsed = max(0.001, time.perf_counter() - started)
-                result = WorkerResult(
-                    detections=detections,
-                    frame=shot.bgr,
-                    origin_x=shot.origin_x,
-                    origin_y=shot.origin_y,
-                    fps=1.0 / elapsed,
-                    diagnostics=diagnostics,
-                    debug_masks=debug_masks,
-                )
-                self._publish(result)
-                if time.monotonic() - last_log_at >= 2.0:
-                    last_log_at = time.monotonic()
-                    logger.info(
-                        "Совместимый режим: кадр=%s; анализ=%.1f мс; скорость=%.2f кадр/с; распознано=%d",
-                        list(shot.bgr.shape), elapsed * 1000.0, result.fps, len(detections),
+                    diagnostics, masks = {}, {}
+
+                last_sequence = sequence
+                finished_at = time.perf_counter()
+                elapsed_ms = (finished_at - started) * 1000.0
+                with self._state_lock:
+                    self._full_fps, last_finished_at = self._smooth_rate(
+                        self._full_fps, last_finished_at, finished_at
                     )
-            except Exception as exc:
-                message = f"{type(exc).__name__}: {exc}"
-                self._publish(WorkerResult([], None, 0, 0, 0.0, error=message))
-                if message != self._last_error:
-                    logger.exception("Ошибка захвата экрана или распознавания")
-                    self._last_error = message
-            elapsed = time.perf_counter() - started
-            self.stop_event.wait(max(0.0, self.interval - elapsed))
-        logger.info("Совместимый поток захвата остановлен")
+                    self._full_result = (detections, diagnostics, masks, sequence)
+                result = self._build_result(elapsed_ms)
+                if result is not None:
+                    self._publish(result)
+                    self._log_result(result, elapsed_ms)
+            except Exception:
+                logger.exception("Ошибка полного распознавания карт")
+        logger.info("Поток полного распознавания остановлен")
+
+    def _log_result(self, result: WorkerResult, elapsed_ms: float) -> None:
+        now = time.monotonic()
+        if now - self._last_log_at < 2.0:
+            return
+        self._last_log_at = now
+        diag = result.diagnostics
+        fan = diag.get("fan_index", {})
+        logger.info(
+            "Конвейер: захват=%.1f Гц; рука=%.1f Гц; стол=%.1f Гц; "
+            "обработка=%.1f мс; карт=%d; кадр=%d",
+            result.capture_fps,
+            result.hand_fps,
+            result.full_fps,
+            elapsed_ms,
+            len(result.detections),
+            result.frame_sequence,
+        )
+        if fan:
+            logger.info(
+                "Рука: область=%s; компонентов=%s; пар=%s; найдено=%s; отброшено=%s",
+                fan.get("search_region"),
+                fan.get("components", 0),
+                fan.get("pair_candidates", 0),
+                fan.get("accepted", 0),
+                fan.get("rejected", 0),
+            )
 
     def run(self) -> None:
-        if self._legacy:
-            self._run_legacy()
-            return
+        capture_thread = threading.Thread(
+            target=self._capture_loop, name="CardScreenCapture", daemon=True
+        )
+        full_thread = threading.Thread(
+            target=self._full_loop, name="FullCardRecognizer", daemon=True
+        )
+        self._threads = [capture_thread, full_thread]
+        if self._has_hand_detector:
+            hand_thread = threading.Thread(
+                target=self._hand_loop, name="HandRecognizer30Hz", daemon=True
+            )
+            self._threads.append(hand_thread)
 
-        self._threads = [
-            threading.Thread(target=self._capture_loop, name="ScreenCaptureFast", daemon=True),
-            threading.Thread(target=self._hand_loop, name="HandRecognizer30Hz", daemon=True),
-            threading.Thread(target=self._full_loop, name="FullCardRecognizer", daemon=True),
-        ]
         for thread in self._threads:
             thread.start()
         logger.info(
-            "Многопоточный конвейер запущен: захват %.1f Гц, рука %.1f Гц, полный поиск %.1f Гц",
+            "Конвейер запущен: захват цель %.1f Гц; рука цель %.1f Гц; полный поиск цель %.1f Гц",
             1.0 / self.interval,
-            1.0 / self.hand_interval,
+            1.0 / self.hand_interval if self._has_hand_detector else 0.0,
             1.0 / self.full_scan_interval,
         )
+
         try:
             while not self.stop_event.wait(0.1):
                 pass
@@ -469,4 +495,6 @@ class CaptureWorker(threading.Thread):
             self.stop_event.set()
             for thread in self._threads:
                 thread.join(timeout=3.0)
-            logger.info("Многопоточный конвейер остановлен")
+            self._hand_executor.shutdown(wait=True, cancel_futures=True)
+            self._full_executor.shutdown(wait=True, cancel_futures=True)
+            logger.info("Конвейер распознавания остановлен")
