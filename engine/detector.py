@@ -676,18 +676,26 @@ class ScreenCardDetector:
             suit_height = suit_component["bbox"][3] - suit_component["bbox"][1]
             glyph_half = max(rank_height, suit_height) * 0.5
             offset = glyph_half + max(5.0, 5.0 * scale_for_frame)
+            radius = max(3, int(3 * scale_for_frame))
             for component in (rank_component, suit_component):
                 cx, cy = component["center"]
-                outside = (cx - down_x * offset, cy - down_y * offset)
-                inside = (
-                    cx + down_x * (offset + 7.0 * scale_for_frame),
-                    cy + down_y * (offset + 7.0 * scale_for_frame),
-                )
-                if (
-                    patch_ratio(green_raw, outside, radius=max(3, int(3 * scale_for_frame))) >= 0.18
-                    and patch_ratio(paper_raw, inside, radius=max(3, int(3 * scale_for_frame))) >= 0.18
-                ):
-                    return True
+                # Rotation can reverse the measured normal depending on the
+                # exposed side of a partially covered card. Test both sides:
+                # one must be green felt and the opposite one white card paper.
+                for side in (-1.0, 1.0):
+                    outside = (
+                        cx + down_x * offset * side,
+                        cy + down_y * offset * side,
+                    )
+                    inside = (
+                        cx - down_x * (offset + 7.0 * scale_for_frame) * side,
+                        cy - down_y * (offset + 7.0 * scale_for_frame) * side,
+                    )
+                    if (
+                        patch_ratio(green_raw, outside, radius=radius) >= 0.18
+                        and patch_ratio(paper_raw, inside, radius=radius) >= 0.18
+                    ):
+                        return True
             return False
 
         scale_for_frame = max(1.0, min(width / 1280.0, height / 720.0))
