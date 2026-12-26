@@ -1,0 +1,1954 @@
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass
+from typing import Any
+from concurrent.futures import Executor
+import time
+
+import cv2
+import numpy as np
+
+from .card_recognizer import CardRecognizer, warp_card
+from .config import VisionConfig
+
+
+@dataclass(frozen=True)
+class CardDetection:
+    rank: str
+    suit: str
+    confidence: float
+    rank_confidence: float
+    suit_confidence: float
+    quad: tuple[tuple[int, int], ...]
+    bbox: tuple[int, int, int, int]
+    # Centre of the exposed rank/suit index; full-card geometry may extend
+    # well below it when the hand is heavily overlapped.
+    anchor: tuple[float, float] | None = None
+
+
+@dataclass(slots=True)
+class PreparedAnalysis:
+    frame: np.ndarray
+    scale: float
+    green_bounds_full: list[int] | None
+    min_area: float
+    max_area: float
+    masks: list[tuple[str, np.ndarray]]
+    diagnostics: dict[str, Any]
+    debug_masks: dict[str, np.ndarray]
+    analysis_started: float
+    preprocess_finished: float
+
+
+@dataclass(slots=True)
+class CandidateAnalysis:
+    prepared: PreparedAnalysis
+    selected: list[dict[str, Any]]
+    contours_finished: float
+
+
+class ScreenCardDetector:
+    """Find card-shaped rectangles and expose detailed diagnostics for each frame."""
+
+    def __init__(self, recognizer: CardRecognizer, config: VisionConfig) -> None:
+        self.recognizer = recognizer
+        self.config = config
+
+    @staticmethod
+    def _select_non_conflicting_pairs(
+        options: list[dict[str, Any]], *, max_states: int = 4096
+    ) -> list[dict[str, Any]]:
+        """Choose a globally compatible set of rank/suit pairs.
+
+        Greedy matching can consume a central glyph with the wrong neighbour
+        and thereby hide two correct cards. This bounded weighted matching
+        considers combinations while ensuring that no component is reused.
+        """
+        if not options:
+            return []
+        ordered = sorted(options, key=lambda item: float(item["score"]), reverse=True)
+        states: dict[int, tuple[float, tuple[int, ...]]] = {0: (0.0, ())}
+        for option_index, option in enumerate(ordered):
+            rank_id = int(option["rank_comp"]["id"]) - 1
+            suit_id = int(option["suit_comp"]["id"]) - 1
+            if rank_id < 0 or suit_id < 0 or rank_id == suit_id:
+                continue
+            pair_mask = (1 << rank_id) | (1 << suit_id)
+            updated = dict(states)
+            score = float(option["score"])
+            for used_mask, (total_score, chosen) in states.items():
+                if used_mask & pair_mask:
+                    continue
+                new_mask = used_mask | pair_mask
+                new_value = (total_score + score, chosen + (option_index,))
+                current = updated.get(new_mask)
+                if current is None or (
+                    new_value[0], len(new_value[1])
+                ) > (
+                    current[0], len(current[1])
+                ):
+                    updated[new_mask] = new_value
+
+            if len(updated) > max_states:
+                kept = sorted(
+                    updated.items(),
+                    key=lambda item: (item[1][0], len(item[1][1])),
+                    reverse=True,
+                )[:max_states]
+                updated = dict(kept)
+            states = updated
+
+        _mask, (_score, chosen_indices) = max(
+            states.items(),
+            key=lambda item: (item[1][0], len(item[1][1])),
+        )
+        return [ordered[index] for index in chosen_indices]
+
+    @staticmethod
+    def _fan_card_quad(
+        rank_bbox: tuple[int, int, int, int],
+        suit_bbox: tuple[int, int, int, int],
+        angle_degrees: float,
+        layout: str = "horizontal",
+    ) -> np.ndarray:
+        """Estimate the full card footprint from its exposed left/top index."""
+        theta = np.radians(float(angle_degrees))
+        along = np.asarray([np.cos(theta), np.sin(theta)], dtype=np.float32)
+        down = np.asarray([-np.sin(theta), np.cos(theta)], dtype=np.float32)
+
+        rx1, ry1, rx2, ry2 = rank_bbox
+        sx1, sy1, sx2, sy2 = suit_bbox
+        if layout == "vertical":
+            # The target game's cards show rank above suit in the LEFT corner.
+            # Their separation follows the card's long axis, not its top edge.
+            rank_center = np.asarray(
+                [(rx1 + rx2) * 0.5, (ry1 + ry2) * 0.5], dtype=np.float32
+            )
+            suit_center = np.asarray(
+                [(sx1 + sx2) * 0.5, (sy1 + sy2) * 0.5], dtype=np.float32
+            )
+            projected_span = float(np.dot(suit_center - rank_center, down))
+            card_height = float(np.clip(projected_span * 2.65, 102.0, 190.0))
+            card_width = card_height * 0.69
+            top_left = (
+                rank_center
+                - along * ((rx2 - rx1) * 0.5 + 5.0)
+                - down * ((ry2 - ry1) * 0.5 + 5.0)
+            )
+        else:
+            rank_top_left = np.asarray([rx1, ry1], dtype=np.float32)
+            suit_top_right = np.asarray([sx2, sy2], dtype=np.float32)
+            projected_span = float(np.dot(suit_top_right - rank_top_left, along))
+            card_width = float(np.clip(projected_span + 12.0, 52.0, 138.0))
+            card_height = card_width / 0.69
+            top_left = rank_top_left - along * 4.0 - down * 4.0
+
+        top_right = top_left + along * card_width
+        bottom_right = top_right + down * card_height
+        bottom_left = top_left + down * card_height
+        return np.asarray(
+            [top_left, top_right, bottom_right, bottom_left],
+            dtype=np.float32,
+        )
+
+    @staticmethod
+    def _iou(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
+        ax1, ay1, ax2, ay2 = a
+        bx1, by1, bx2, by2 = b
+        x1, y1, x2, y2 = max(ax1, bx1), max(ay1, by1), min(ax2, bx2), min(ay2, by2)
+        if x2 <= x1 or y2 <= y1:
+            return 0.0
+        inter = (x2 - x1) * (y2 - y1)
+        area_a = max(0, ax2 - ax1) * max(0, ay2 - ay1)
+        area_b = max(0, bx2 - bx1) * max(0, by2 - by1)
+        return inter / max(1.0, area_a + area_b - inter)
+
+    @staticmethod
+    def _quad_bbox(quad: np.ndarray) -> tuple[int, int, int, int]:
+        xs = quad[:, 0]
+        ys = quad[:, 1]
+        return int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())
+
+    @staticmethod
+    def _candidate_masks(small: np.ndarray) -> list[tuple[str, np.ndarray]]:
+        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        gray = cv2.GaussianBlur(gray, (5, 5), 0)
+        masks: list[tuple[str, np.ndarray]] = []
+        _, otsu = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        masks.append(("otsu", otsu))
+        for threshold in (150, 185, 215):
+            _, mask = cv2.threshold(gray, threshold, 255, cv2.THRESH_BINARY)
+            masks.append((f"threshold_{threshold}", mask))
+        edges = cv2.Canny(gray, 45, 130)
+        edges = cv2.dilate(edges, np.ones((3, 3), np.uint8), iterations=1)
+        masks.append(("edges", edges))
+        return masks
+
+    def _find_quads(self, frame: np.ndarray) -> list[np.ndarray]:
+        """Geometry-only compatibility helper; returns rectangles before recognition."""
+        if frame is None or frame.size == 0:
+            return []
+        height, width = frame.shape[:2]
+        scale = min(1.0, self.config.processing_width / max(1, width))
+        small = (
+            cv2.resize(frame, (max(1, int(width * scale)), max(1, int(height * scale))), interpolation=cv2.INTER_AREA)
+            if scale < 1
+            else frame
+        )
+        sh, sw = small.shape[:2]
+        screen_area = float(sw * sh)
+        min_area = max(float(self.config.min_card_area), screen_area * 0.00035)
+        max_area = screen_area * 0.28
+        found: list[tuple[np.ndarray, float]] = []
+        for _, mask in self._candidate_masks(small):
+            contours, _ = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+            for contour in sorted(contours, key=cv2.contourArea, reverse=True)[:800]:
+                area = float(cv2.contourArea(contour))
+                if area < min_area * 0.20 or area > max_area:
+                    continue
+                rect = cv2.minAreaRect(contour)
+                rw, rh = rect[1]
+                if rw < 2 or rh < 2:
+                    continue
+                ratio = min(rw, rh) / max(1.0, max(rw, rh))
+                rect_area = float(rw * rh)
+                fill = area / max(1.0, rect_area)
+                if not (0.50 <= ratio <= 0.88 and 0.40 <= fill <= 1.25):
+                    continue
+                if rect_area < min_area or rect_area > max_area:
+                    continue
+                quad = cv2.boxPoints(rect).astype(np.float32)
+                perimeter = cv2.arcLength(contour, True)
+                approx = cv2.approxPolyDP(contour, 0.025 * perimeter, True)
+                if len(approx) == 4 and cv2.isContourConvex(approx):
+                    approx_quad = approx.reshape(4, 2).astype(np.float32)
+                    if abs(cv2.contourArea(approx_quad)) >= rect_area * 0.60:
+                        quad = approx_quad
+                if scale < 1.0:
+                    quad /= scale
+                score = 0.55 * (1.0 - min(1.0, abs(ratio - 0.715) / 0.22)) + 0.45 * max(0.0, min(1.0, fill))
+                found.append((quad, score))
+
+        found.sort(key=lambda item: item[1], reverse=True)
+        selected: list[np.ndarray] = []
+        selected_boxes: list[tuple[int, int, int, int]] = []
+        for quad, _score in found:
+            bbox = self._quad_bbox(quad)
+            duplicate = any(self._iou(bbox, prev) > 0.58 for prev in selected_boxes)
+            if not duplicate:
+                duplicate = any(
+                    abs((bbox[0] + bbox[2]) / 2 - (prev[0] + prev[2]) / 2) < 12
+                    and abs((bbox[1] + bbox[3]) / 2 - (prev[1] + prev[3]) / 2) < 12
+                    for prev in selected_boxes
+                )
+            if duplicate:
+                continue
+            selected.append(quad)
+            selected_boxes.append(bbox)
+            if len(selected) >= self.config.max_candidates:
+                break
+        return selected
+
+    @staticmethod
+    def _green_table_bounds(frame: np.ndarray) -> tuple[int, int] | None:
+        """Find the horizontal extent of a dominant green game table, if present."""
+        if frame is None or frame.size == 0:
+            return None
+        height, width = frame.shape[:2]
+        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+        y0 = max(0, int(height * 0.035))
+        region = hsv[y0:, :]
+        green = (
+            (region[:, :, 0] >= 42)
+            & (region[:, :, 0] <= 90)
+            & (region[:, :, 1] >= 70)
+            & (region[:, :, 2] >= 45)
+            & (region[:, :, 2] <= 190)
+        )
+        column_ratio = green.mean(axis=0)
+        active = np.flatnonzero(column_ratio >= 0.30)
+        if active.size < int(width * 0.40):
+            return None
+        left, right = int(active[0]), int(active[-1] + 1)
+        if right - left < int(width * 0.40):
+            return None
+        return left, right
+
+    @staticmethod
+    def _white_card_surface_ratio(card: np.ndarray) -> float:
+        """Measure the pale face-paper area; rejects table art and most UI panels."""
+        if card is None or card.size == 0:
+            return 0.0
+        hsv = cv2.cvtColor(card, cv2.COLOR_BGR2HSV)
+        height, width = hsv.shape[:2]
+        y1, y2 = int(height * 0.06), int(height * 0.94)
+        x1, x2 = int(width * 0.06), int(width * 0.94)
+        inner = hsv[y1:y2, x1:x2]
+        if inner.size == 0:
+            return 0.0
+        white = (inner[:, :, 2] > 195) & (inner[:, :, 1] < 105)
+        return float(np.count_nonzero(white) / white.size)
+
+    @staticmethod
+    def _rotate_glyph(crop: np.ndarray, angle_degrees: float) -> np.ndarray:
+        """Rotate a small printed glyph without clipping its corners."""
+        if crop is None or crop.size == 0 or abs(angle_degrees) < 0.01:
+            return crop
+        height, width = crop.shape[:2]
+        # A fan card can be rotated by more than 30 degrees. Keep generous
+        # margins so the corners of thin rank/suit glyphs are not clipped.
+        padding = max(7, int(round(max(height, width) * 0.42)))
+        padded = cv2.copyMakeBorder(
+            crop, padding, padding, padding, padding,
+            cv2.BORDER_CONSTANT, value=(255, 255, 255),
+        )
+        ph, pw = padded.shape[:2]
+        matrix = cv2.getRotationMatrix2D((pw / 2.0, ph / 2.0), angle_degrees, 1.0)
+        return cv2.warpAffine(
+            padded, matrix, (pw, ph), flags=cv2.INTER_CUBIC,
+            borderMode=cv2.BORDER_CONSTANT, borderValue=(255, 255, 255),
+        )
+
+    def _classify_fan_glyph(
+        self, crop: np.ndarray, *, kind: str, allowed_suits: set[str] | None = None
+    ) -> tuple[str, float]:
+        """Compatibility classifier with a small, bounded rotation retry."""
+        templates = self.recognizer.templates
+        if kind == "rank":
+            best_label, best_confidence = templates.classify_rank(crop)
+            classify = lambda image: templates.classify_rank(image)
+        else:
+            best_label, best_confidence = templates.classify_suit(crop, allowed=allowed_suits)
+            classify = lambda image: templates.classify_suit(image, allowed=allowed_suits)
+
+        if best_confidence < 0.76:
+            for angle in (-18, 18):
+                rotated = self._rotate_glyph(crop, angle)
+                label, confidence = classify(rotated)
+                if confidence > best_confidence:
+                    best_label, best_confidence = label, confidence
+        return best_label, float(best_confidence)
+
+    def _classify_fan_glyph_pair(
+        self, crop: np.ndarray, allowed_suits: set[str]
+    ) -> tuple[str, float, str, float]:
+        """Classify both roles from one HOG vector; only retry ambiguous glyphs."""
+        templates = self.recognizer.templates
+        (rank, rank_conf), (suit, suit_conf) = templates.classify_both(
+            crop, allowed_suits=allowed_suits
+        )
+
+        # The old implementation ran six rotations for almost every component
+        # and extracted HOG twice (once for rank, once for suit). Retry only
+        # ambiguous glyphs, at the two useful fan-angle extremes, sharing each
+        # rotated HOG vector between both classifiers.
+        if min(rank_conf, suit_conf) < 0.76:
+            for angle in (-18, 18):
+                rotated = self._rotate_glyph(crop, angle)
+                rotated_rank, rotated_suit = templates.classify_both(
+                    rotated, allowed_suits=allowed_suits
+                )
+                if rotated_rank[1] > rank_conf:
+                    rank, rank_conf = rotated_rank
+                if rotated_suit[1] > suit_conf:
+                    suit, suit_conf = rotated_suit
+
+        return rank, float(rank_conf), suit, float(suit_conf)
+
+    @staticmethod
+    def _axis_aligned_quad(bbox: tuple[int, int, int, int]) -> tuple[tuple[int, int], ...]:
+        x1, y1, x2, y2 = bbox
+        return ((x1, y1), (x2, y1), (x2, y2), (x1, y2))
+
+    def _detect_trump_suit(
+        self, frame: np.ndarray
+    ) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+        """Read the exposed trump suit beside the blue deck back at screen-left.
+
+        The game keeps the trump card partially exposed under the deck. Its
+        suit glyph is the part that remains visible to the right of the blue
+        card back. We only report a trump when that deck marker is actually
+        present; an ordinary played card elsewhere on the table is not a
+        reliable indication of the trump suit.
+        """
+        height, width = frame.shape[:2]
+        diag: dict[str, Any] = {
+            "detected": False,
+            "suit": None,
+            "confidence": 0.0,
+            "rank": None,
+            "rank_confidence": 0.0,
+            "rank_candidate": None,
+            "status": "deck_back_not_found",
+            "deck_back_bbox": None,
+            "symbol_bbox": None,
+            "rotation_degrees": None,
+        }
+        if height < 80 or width < 80:
+            diag["status"] = "frame_too_small"
+            return diag, {}
+
+        # The deck is anchored against the left edge in this game. Restricting
+        # the search to this narrow strip avoids mistaking blue cards in the
+        # opponent's hand or other UI elements for the deck.
+        search_width = min(width, max(64, int(round(width * 0.08))))
+        hsv = cv2.cvtColor(frame[:, :search_width], cv2.COLOR_BGR2HSV)
+        blue = (
+            (hsv[:, :, 0] >= 88)
+            & (hsv[:, :, 0] <= 132)
+            & (hsv[:, :, 1] >= 55)
+            & (hsv[:, :, 2] >= 45)
+        ).astype(np.uint8) * 255
+        close_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 9))
+        blue = cv2.morphologyEx(blue, cv2.MORPH_CLOSE, close_kernel, iterations=2)
+        blue = cv2.dilate(
+            blue, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)), iterations=1
+        )
+
+        count, _labels, stats, _centers = cv2.connectedComponentsWithStats(blue, 8)
+        scale = max(1.0, min(width / 1280.0, height / 720.0))
+        min_height = max(24, int(round(30 * scale)))
+        min_width = max(10, int(round(12 * scale)))
+        candidates: list[tuple[float, tuple[int, int, int, int]]] = []
+        for label_index in range(1, count):
+            x, y, box_width, box_height, area = map(int, stats[label_index])
+            # The blue deck stack touches the screen's left border. Avoid
+            # arbitrary isolated blue controls elsewhere in the left panel.
+            if x > max(4, int(round(width * 0.01))):
+                continue
+            if box_width < min_width or box_height < min_height:
+                continue
+            aspect = box_height / max(1.0, float(box_width))
+            if not (1.15 <= aspect <= 5.5):
+                continue
+            if area < max(80, int(box_width * box_height * 0.08)):
+                continue
+            score = float(area) * min(2.5, aspect)
+            candidates.append((score, (x, y, x + box_width, y + box_height)))
+
+        if not candidates:
+            return diag, {"trump_deck_search": blue}
+
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        deck_bbox = candidates[0][1]
+        x1, y1, x2, y2 = deck_bbox
+        deck_width = x2 - x1
+        deck_height = y2 - y1
+
+        # The exposed face is a narrow white sliver immediately to the right
+        # of the back. The lower part of that sliver contains the suit glyph.
+        symbol_x1 = min(width, x2 + max(1, int(round(deck_width * 0.17))))
+        symbol_x2 = min(width, x2 + max(10, int(round(deck_width * 0.86))))
+        symbol_y1 = min(height, y1 + int(round(deck_height * 0.55)))
+        symbol_y2 = min(height, y1 + int(round(deck_height * 0.89)))
+        if symbol_x2 <= symbol_x1 or symbol_y2 <= symbol_y1:
+            diag.update({
+                "status": "exposed_trump_crop_out_of_bounds",
+                "deck_back_bbox": list(deck_bbox),
+            })
+            return diag, {"trump_deck_search": blue}
+
+        crop = frame[symbol_y1:symbol_y2, symbol_x1:symbol_x2]
+
+        # The exposed trump is a half-card turned on its side. Its rank is
+        # printed above the suit in the narrow white strip, so classify a
+        # separate taller crop and test all four orientations.
+        # Keep the rank sample inside the exposed face. The wider crop used
+        # earlier also included the blue deck edge and neighbouring UI pixels,
+        # which made different digits compete in the HOG classifier.
+        rank_x1 = min(width, x2)
+        rank_x2 = min(width, x2 + max(12, int(round(deck_width * 0.93))))
+        rank_y1 = min(height, y1 + max(3, int(round(deck_height * 0.12))))
+        rank_y2 = min(height, y1 + max(18, int(round(deck_height * 0.58))))
+        rank_crop = frame[rank_y1:rank_y2, rank_x1:rank_x2]
+        crop_hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        white_paper = (
+            (crop_hsv[:, :, 2] >= 145)
+            & (crop_hsv[:, :, 1] <= 145)
+        )
+        red_ink = (
+            ((crop_hsv[:, :, 0] <= 12) | (crop_hsv[:, :, 0] >= 168))
+            & (crop_hsv[:, :, 1] >= 55)
+            & (crop_hsv[:, :, 2] >= 45)
+        )
+        black_ink = (
+            (crop_hsv[:, :, 2] <= 145)
+            & (crop_hsv[:, :, 1] <= 155)
+        )
+        white_ratio = float(white_paper.mean()) if white_paper.size else 0.0
+        red_ratio = float(red_ink.mean()) if red_ink.size else 0.0
+        black_ratio = float(black_ink.mean()) if black_ink.size else 0.0
+        diag.update({
+            "deck_back_bbox": list(deck_bbox),
+            "symbol_bbox": [symbol_x1, symbol_y1, symbol_x2, symbol_y2],
+            "rank_symbol_bbox": [rank_x1, rank_y1, rank_x2, rank_y2],
+            "white_surface_ratio": round(white_ratio, 4),
+            "red_ink_ratio": round(red_ratio, 4),
+            "black_ink_ratio": round(black_ratio, 4),
+        })
+
+        # A visible white face and a printed ink symbol are both required.
+        # This prevents the blue deck pattern or green felt from being treated
+        # as a trump card.
+        if white_ratio < 0.16 or max(red_ratio, black_ratio) < 0.025:
+            diag["status"] = "exposed_trump_face_not_clear"
+            return diag, {
+                "trump_deck_search": blue,
+                "trump_suit_crop": crop.copy(),
+                "trump_rank_crop": rank_crop.copy(),
+            }
+
+        if red_ratio > black_ratio * 1.15:
+            allowed_suits = {"H", "D"}
+        elif black_ratio > red_ratio * 1.15:
+            allowed_suits = {"S", "C"}
+        else:
+            allowed_suits = None
+
+        best_suit, best_confidence, best_angle = "?", 0.0, 0
+        angle_scores: list[dict[str, Any]] = []
+        for angle in (0, 90, 180, 270):
+            rotated = np.rot90(crop, angle // 90).copy()
+            # Colour has already constrained the plausible suit family.
+            # Compare all templates here so the HOG margin is calibrated in
+            # the same way as the standalone suit recognizer.
+            suit, confidence = self.recognizer.templates.classify_suit(rotated)
+            angle_scores.append({
+                "angle": angle,
+                "suit": suit,
+                "confidence": round(float(confidence), 4),
+            })
+            if allowed_suits is not None and suit not in allowed_suits:
+                continue
+            if confidence > best_confidence:
+                best_suit = suit
+                best_confidence = float(confidence)
+                best_angle = angle
+
+        rank_angle_scores: list[dict[str, Any]] = []
+        best_rank, best_rank_confidence, best_rank_angle = "?", 0.0, 270
+        if rank_crop.size:
+            # The exposed index has a consistent orientation in this table
+            # layout. A max over all rotations often promotes a visually
+            # similar but incorrect rank. Keep alternatives for diagnostics,
+            # but only trust the calibrated 270-degree deskew.
+            for angle in (0, 90, 180, 270):
+                rotated_rank = np.rot90(rank_crop, angle // 90).copy()
+                rank_value, rank_confidence = self.recognizer.templates.classify_rank(
+                    rotated_rank
+                )
+                rank_angle_scores.append({
+                    "angle": angle,
+                    "rank": rank_value,
+                    "confidence": round(float(rank_confidence), 4),
+                })
+                if angle == 270:
+                    best_rank = rank_value
+                    best_rank_confidence = float(rank_confidence)
+                    best_rank_angle = angle
+
+        diag["rank_angle_scores"] = rank_angle_scores
+        diag["rank_candidate"] = best_rank if best_rank != "?" else None
+        diag["rank_confidence"] = round(best_rank_confidence, 4)
+        diag["rank_rotation_degrees"] = best_rank_angle
+        # The rank classifier is deliberately more conservative than suit:
+        # only surface a concrete rank when the rotated symbol is clear.
+        diag["rank"] = (
+            best_rank if best_rank != "?" and best_rank_confidence >= 0.55 else None
+        )
+
+        diag["angle_scores"] = angle_scores
+        diag["suit"] = best_suit if best_suit != "?" else None
+        diag["confidence"] = round(best_confidence, 4)
+        diag["rotation_degrees"] = best_angle
+        # The ink colour has already restricted the allowed suit family.
+        # The exposed side card is clipped, so allow a small confidence margin.
+        minimum_suit_confidence = 0.54 if allowed_suits is not None else 0.58
+        diag["minimum_suit_confidence"] = minimum_suit_confidence
+        if best_suit != "?" and best_confidence >= minimum_suit_confidence:
+            diag["detected"] = True
+            diag["status"] = "detected"
+        else:
+            diag["status"] = "low_suit_confidence"
+        return diag, {
+            "trump_deck_search": blue,
+            "trump_suit_crop": crop.copy(),
+            "trump_rank_crop": rank_crop.copy(),
+        }
+
+    def _detect_fan_indices(
+        self,
+        frame: np.ndarray,
+        table_bounds: list[int] | None,
+        existing: list[CardDetection],
+        executor: Executor | None = None,
+    ) -> tuple[list[CardDetection], dict[str, Any], dict[str, np.ndarray]]:
+        """Detect rank/suit pairs on partially hidden cards spread in a fan.
+
+        A contour of the whole card cannot exist when neighbouring cards cover
+        most of its border. This path instead finds the two printed index glyphs
+        on the exposed white strip of each card and pairs them by colour and
+        relative geometry. It is intentionally limited to the lower game-table
+        region, where the player's hand is normally rendered.
+        """
+        height, width = frame.shape[:2]
+        empty_diag = {
+            "enabled": bool(table_bounds), "components": 0, "pair_candidates": 0,
+            "rank_role_components": 0, "suit_role_components": 0,
+            "dual_role_components": 0, "rotation_retries": 0,
+            "accepted": 0, "rejected": 0, "candidates": [],
+            "reason": None if table_bounds else "green_table_not_detected",
+        }
+        if not table_bounds:
+            return [], empty_diag, {}
+
+        left = max(0, min(width, int(table_bounds[0])))
+        right = max(left, min(width, int(table_bounds[1])))
+        # Native game captures use a widescreen 16:9 layout. Their hand index
+        # strip is narrow and sits low; synthetic regression frames use a wider
+        # vertical search region to preserve coverage of rotated edge cases.
+        native_widescreen = (
+            width >= 1200 and height >= 700
+            and (width / max(1, height)) >= 1.55
+        )
+        top = max(0, int(height * (0.68 if native_widescreen else 0.57)))
+        bottom = min(height, int(height * 0.93))
+        if right - left < int(width * 0.35) or bottom - top < 40:
+            empty_diag["reason"] = "hand_search_region_too_small"
+            return [], empty_diag, {}
+
+        # Crop first: the hand occupies only a small portion of the desktop.
+        # Avoid converting and thresholding the browser/sidebar and empty table.
+        roi_frame = frame[top:bottom, left:right]
+        roi_h, roi_w = roi_frame.shape[:2]
+        hsv = cv2.cvtColor(roi_frame, cv2.COLOR_BGR2HSV)
+        hue, saturation, value = cv2.split(hsv)
+
+        # Keep the undilated paper mask for checking whether a glyph pair sits
+        # on a real card edge. The dilated mask is still used to recover ink.
+        paper_raw = ((value >= 172) & (saturation <= 128)).astype(np.uint8) * 255
+        paper = cv2.dilate(
+            paper_raw.copy(),
+            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)),
+            iterations=1,
+        )
+        green_raw = (
+            (hue >= 42) & (hue <= 90)
+            & (saturation >= 70) & (value >= 45) & (value <= 190)
+        ).astype(np.uint8) * 255
+        red_raw = (((hue <= 12) | (hue >= 168)) & (saturation >= 65) & (value >= 55)).astype(np.uint8) * 255
+        black_raw = ((value <= 142) & (saturation <= 138)).astype(np.uint8) * 255
+
+        close_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+        color_masks = {
+            "red": cv2.morphologyEx(cv2.bitwise_and(red_raw, paper), cv2.MORPH_CLOSE, close_kernel),
+            "black": cv2.morphologyEx(cv2.bitwise_and(black_raw, paper), cv2.MORPH_CLOSE, close_kernel),
+        }
+        debug_masks: dict[str, np.ndarray] = {
+            "fan_paper": paper,
+            "fan_paper_raw": paper_raw,
+            "fan_green_table": green_raw,
+            "fan_red_ink": color_masks["red"],
+            "fan_black_ink": color_masks["black"],
+        }
+
+        component_overlay = frame.copy()
+        raw_components: list[dict[str, Any]] = []
+        for color_name, mask in color_masks.items():
+            count, _labels, stats, _centers = cv2.connectedComponentsWithStats(mask, 8)
+            for label_index in range(1, count):
+                x_local, y_local, glyph_w, glyph_h, area = map(int, stats[label_index])
+                x, y = x_local + left, y_local + top
+                # Drop components clipped by the ROI boundary: those are usually
+                # browser edges or cut-off symbols rather than a card index.
+                if (
+                    x_local <= 0 or y_local <= 0
+                    or x_local + glyph_w >= roi_w
+                    or y_local + glyph_h >= roi_h
+                ):
+                    continue
+                cx, cy = x + glyph_w / 2.0, y + glyph_h / 2.0
+                # Index characters are much smaller than the large suit pips in
+                # the body of a card. These bounds retain 10/J/Q/K and small suits.
+                # Card-corner indices are compact in the target widescreen UI.
+                # Preserve broader limits for synthetic fonts/rotations so test
+                # cards still exercise the full angle range.
+                if native_widescreen:
+                    valid_component = (
+                        22 <= area <= 680 and 5 <= glyph_w <= 48 and 7 <= glyph_h <= 56
+                    )
+                else:
+                    valid_component = (
+                        55 <= area <= 1450 and 7 <= glyph_w <= 72 and 12 <= glyph_h <= 66
+                    )
+                if not valid_component:
+                    continue
+                crop = frame[y:y + glyph_h, x:x + glyph_w]
+                if crop.size == 0:
+                    continue
+
+                # Face-card artwork can touch the Q/K index and turn it into
+                # one oversized connected component. Try a tiny morphology
+                # opening on these blobs to recover the individual glyphs.
+                # If at least one usable fragment is found, use the fragments
+                # rather than the fused parent so portrait ink cannot become
+                # a false rank.
+                fragments: list[dict[str, Any]] = []
+                if (
+                    native_widescreen
+                    and x >= width * 0.50
+                    and area >= 300
+                    and glyph_h >= 32
+                    and glyph_w >= 22
+                ):
+                    local_mask = mask[
+                        y_local:y_local + glyph_h,
+                        x_local:x_local + glyph_w,
+                    ]
+                    opened = cv2.morphologyEx(
+                        local_mask,
+                        cv2.MORPH_OPEN,
+                        cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2)),
+                    )
+                    part_count, _part_labels, part_stats, _part_centers = (
+                        cv2.connectedComponentsWithStats(opened, 8)
+                    )
+                    for part_index in range(1, part_count):
+                        px, py, part_w, part_h, part_area = map(
+                            int, part_stats[part_index]
+                        )
+                        if not (35 <= part_area <= 360 and 5 <= part_w <= 30 and 7 <= part_h <= 38):
+                            continue
+                        part_x, part_y = x + px, y + py
+                        fragments.append({
+                            "color": color_name,
+                            "bbox": (part_x, part_y, part_x + part_w, part_y + part_h),
+                            "center": (
+                                part_x + part_w / 2.0,
+                                part_y + part_h / 2.0,
+                            ),
+                            "area": part_area,
+                            "crop": frame[
+                                part_y:part_y + part_h,
+                                part_x:part_x + part_w,
+                            ],
+                            "fragment_kind": "opened_part",
+                        })
+
+                    # Face-card rank letters sit in the TOP-LEFT of the
+                    # corner index. Cropping that quadrant avoids portrait ink
+                    # to the right/below, which otherwise inflates the mask
+                    # area and makes Q look like a different rank.
+                    prefix_width = max(
+                        16, min(glyph_w - 2, int(round(glyph_w * 0.72)))
+                    )
+                    prefix_height = max(
+                        16, min(glyph_h - 2, int(round(glyph_h * 0.62)))
+                    )
+                    prefix_mask = local_mask[:prefix_height, :prefix_width]
+                    prefix_area = int(np.count_nonzero(prefix_mask))
+                    if 35 <= prefix_area <= 480:
+                        fragments.append({
+                            "color": color_name,
+                            "bbox": (
+                                x, y, x + prefix_width, y + prefix_height
+                            ),
+                            "center": (
+                                x + prefix_width / 2.0,
+                                y + prefix_height / 2.0,
+                            ),
+                            "area": prefix_area,
+                            "crop": frame[
+                                y:y + prefix_height,
+                                x:x + prefix_width,
+                            ],
+                            "fragment_kind": "top_left_prefix",
+                        })
+
+                if fragments:
+                    raw_components.extend(fragments)
+                else:
+                    raw_components.append({
+                        "color": color_name,
+                        "bbox": (x, y, x + glyph_w, y + glyph_h),
+                        "center": (cx, cy),
+                        "area": area,
+                        "crop": crop,
+                    })
+
+        # Merge tiny horizontal fragments such as the "1" and "0" in a
+        # two-character rank. The very small gap limit avoids joining a rank
+        # with the separate suit printed beside it.
+        raw_components.sort(
+            key=lambda item: (item["color"], item["bbox"][0], item["bbox"][1])
+        )
+        grouped_components: list[dict[str, Any]] = []
+        for component in raw_components:
+            if grouped_components:
+                previous = grouped_components[-1]
+                ax1, ay1, ax2, ay2 = previous["bbox"]
+                bx1, by1, bx2, by2 = component["bbox"]
+                gap = bx1 - ax2
+                overlap_y = max(0, min(ay2, by2) - max(ay1, by1))
+                min_height = max(1, min(ay2 - ay1, by2 - by1))
+                union_box = (
+                    min(ax1, bx1), min(ay1, by1),
+                    max(ax2, bx2), max(ay2, by2),
+                )
+                union_width = union_box[2] - union_box[0]
+                union_height = union_box[3] - union_box[1]
+                can_join = (
+                    previous["color"] == component["color"]
+                    and -2 <= gap <= 4
+                    and overlap_y / min_height >= 0.55
+                    and abs(previous["center"][1] - component["center"][1]) <= 7.0
+                    and union_width <= 52
+                    and union_height <= 66
+                    and previous["area"] + component["area"] <= 1450
+                )
+                if can_join:
+                    x1, y1, x2, y2 = union_box
+                    grouped_components[-1] = {
+                        "color": previous["color"],
+                        "bbox": union_box,
+                        "center": ((x1 + x2) / 2.0, (y1 + y2) / 2.0),
+                        "area": previous["area"] + component["area"],
+                        "crop": frame[y1:y2, x1:x2],
+                        "merged_fragments": previous.get("merged_fragments", 1) + 1,
+                    }
+                    continue
+            grouped_components.append(component)
+        raw_components = grouped_components
+
+        # Pair discovery is performed before OCR. The vector between a rank
+        # and its suit follows the card's local top edge, so its slope gives
+        # the card angle even when the card border is mostly hidden.
+        geometric_by_rank: dict[int, list[dict[str, Any]]] = {}
+        rank_candidate_indices: set[int] = set()
+        suit_candidate_indices: set[int] = set()
+        edge_pairs_tested = 0
+        edge_pairs_rejected = 0
+        edge_validation_fallbacks = 0
+        # The exposed-edge filter is calibrated for native desktop captures.
+        # Small synthetic/test frames do not preserve enough pixels around the
+        # rotated card borders to make this test meaningful.
+        edge_validation_enabled = native_widescreen
+
+        def patch_ratio(mask: np.ndarray, point: tuple[float, float], radius: int = 4) -> float:
+            px = int(round(point[0] - left))
+            py = int(round(point[1] - top))
+            x_start, x_end = max(0, px - radius), min(roi_w, px + radius + 1)
+            y_start, y_end = max(0, py - radius), min(roi_h, py + radius + 1)
+            patch = mask[y_start:y_end, x_start:x_end]
+            return float(np.mean(patch > 0)) if patch.size else 0.0
+
+        def has_exposed_index_edge(
+            rank_component: dict[str, Any],
+            suit_component: dict[str, Any],
+            dx_value: float,
+            dy_value: float,
+            distance_value: float,
+        ) -> bool:
+            # At least one of the two printed glyphs must have green felt just
+            # outside the card edge and white card paper just inside it.
+            # Symbols in portrait artwork or large pips sit inside the card and
+            # therefore fail this check even when their shapes resemble a rank.
+            down_x = -dy_value / max(1.0, distance_value)
+            down_y = dx_value / max(1.0, distance_value)
+            rank_height = rank_component["bbox"][3] - rank_component["bbox"][1]
+            suit_height = suit_component["bbox"][3] - suit_component["bbox"][1]
+            glyph_half = max(rank_height, suit_height) * 0.5
+            offset = glyph_half + max(5.0, 5.0 * scale_for_frame)
+            radius = max(3, int(3 * scale_for_frame))
+            for component in (rank_component, suit_component):
+                cx, cy = component["center"]
+                # Rotation can reverse the measured normal depending on the
+                # exposed side of a partially covered card. Test both sides:
+                # one must be green felt and the opposite one white card paper.
+                for side in (-1.0, 1.0):
+                    outside = (
+                        cx + down_x * offset * side,
+                        cy + down_y * offset * side,
+                    )
+                    inside = (
+                        cx - down_x * (offset + 7.0 * scale_for_frame) * side,
+                        cy - down_y * (offset + 7.0 * scale_for_frame) * side,
+                    )
+                    if (
+                        patch_ratio(green_raw, outside, radius=radius) >= 0.18
+                        and patch_ratio(paper_raw, inside, radius=radius) >= 0.18
+                    ):
+                        return True
+            return False
+
+        scale_for_frame = max(1.0, min(width / 1280.0, height / 720.0))
+        for rank_index, rank_component in enumerate(raw_components):
+            rx, ry = rank_component["center"]
+            rx1, _ry1, rx2, _ry2 = rank_component["bbox"]
+            for suit_index, suit_component in enumerate(raw_components):
+                if rank_index == suit_index or rank_component["color"] != suit_component["color"]:
+                    continue
+                sx, sy = suit_component["center"]
+                dx, dy = sx - rx, sy - ry
+                distance = float(np.hypot(dx, dy))
+                rank_box = rank_component["bbox"]
+                suit_box = suit_component["bbox"]
+
+                layouts: list[dict[str, Any]] = []
+                if native_widescreen:
+                    # The target game exposes its index on the LEFT edge. Most
+                    # cards have rank/suit side-by-side; strongly tilted or
+                    # partially covered cards can make the same index appear
+                    # vertical. Evaluate both local arrangements and let the
+                    # global one-component-per-glyph assignment resolve them.
+                    if 22.0 <= dx <= 82.0:
+                        horizontal_baseline = float(suit_box[3] - rank_box[3])
+                        horizontal_angle = float(
+                            np.degrees(np.arctan2(horizontal_baseline, dx))
+                        )
+                        horizontal_center_angle = float(
+                            np.degrees(np.arctan2(dy, dx))
+                        )
+                        horizontal_gap = float(suit_box[0] - rank_box[2])
+                        # The outermost card can expose a longer white index
+                        # strip because its left edge is covered by the fan.
+                        # Keep the wider allowance local to the far-right
+                        # pair; normal cards retain the original 34px limit.
+                        far_right_pair = (
+                            rx >= width * 0.50 and sx >= width * 0.50
+                        )
+                        maximum_horizontal_gap = 46.0 if far_right_pair else 34.0
+                        if (
+                            28.0 <= distance <= 80.0
+                            and abs(horizontal_angle) <= 42.0
+                            and -12.0 <= horizontal_gap <= maximum_horizontal_gap
+                        ):
+                            layouts.append({
+                                "layout": "horizontal",
+                                "angle": horizontal_angle,
+                                "center_angle": horizontal_center_angle,
+                                "baseline": horizontal_baseline,
+                                "gap": horizontal_gap,
+                            })
+                    if 22.0 <= dy <= 82.0 and abs(dx) <= 60.0:
+                        vertical_angle = float(
+                            np.degrees(np.arctan2(-dx, dy))
+                        )
+                        vertical_gap = float(suit_box[1] - rank_box[3])
+                        if (
+                            20.0 <= distance <= 84.0
+                            and abs(vertical_angle) <= 42.0
+                        ):
+                            layouts.append({
+                                "layout": "vertical",
+                                "angle": vertical_angle,
+                                "center_angle": vertical_angle,
+                                "baseline": vertical_gap,
+                                "gap": float(abs(dx)),
+                            })
+                else:
+                    if not (22.0 <= dx <= 82.0):
+                        continue
+                    horizontal_baseline = float(suit_box[3] - rank_box[3])
+                    horizontal_angle = float(
+                        np.degrees(np.arctan2(horizontal_baseline, dx))
+                    )
+                    horizontal_center_angle = float(
+                        np.degrees(np.arctan2(dy, dx))
+                    )
+                    horizontal_gap = float(suit_box[0] - rank_box[2])
+                    if (
+                        28.0 <= distance <= 80.0
+                        and abs(horizontal_angle) <= 42.0
+                        and -28.0 <= horizontal_gap <= 56.0
+                    ):
+                        layouts.append({
+                            "layout": "horizontal",
+                            "angle": horizontal_angle,
+                            "center_angle": horizontal_center_angle,
+                            "baseline": horizontal_baseline,
+                            "gap": horizontal_gap,
+                        })
+                if not layouts:
+                    continue
+
+                for layout_option in layouts:
+                    layout = layout_option["layout"]
+                    angle_degrees = float(layout_option["angle"])
+                    center_angle_degrees = float(layout_option["center_angle"])
+                    baseline_dy = float(layout_option["baseline"])
+                    horizontal_gap = float(layout_option["gap"])
+
+                    # Rank and suit must share the same exposed white index strip.
+                    # Sample the gap between their nearest edges along the pair axis.
+                    unit_x = dx / max(1.0, distance)
+                    unit_y = dy / max(1.0, distance)
+                    rank_half = (
+                        abs(unit_x) * (rank_box[2] - rank_box[0])
+                        + abs(unit_y) * (rank_box[3] - rank_box[1])
+                    ) * 0.5
+                    suit_half = (
+                        abs(unit_x) * (suit_box[2] - suit_box[0])
+                        + abs(unit_y) * (suit_box[3] - suit_box[1])
+                    ) * 0.5
+                    gap_length = max(0.0, distance - rank_half - suit_half)
+                    gap_start = (
+                        rx + unit_x * rank_half,
+                        ry + unit_y * rank_half,
+                    )
+                    gap_end = (
+                        sx - unit_x * suit_half,
+                        sy - unit_y * suit_half,
+                    )
+                    paper_bridge_ratio = 1.0
+                    if native_widescreen and gap_length >= 3.0:
+                        bridge_samples: list[float] = []
+                        for sample_index in range(1, 6):
+                            fraction = sample_index / 6.0
+                            sample_point = (
+                                gap_start[0] + (gap_end[0] - gap_start[0]) * fraction,
+                                gap_start[1] + (gap_end[1] - gap_start[1]) * fraction,
+                            )
+                            bridge_samples.append(
+                                patch_ratio(paper_raw, sample_point, radius=2)
+                            )
+                        paper_bridge_ratio = (
+                            float(np.mean(bridge_samples)) if bridge_samples else 1.0
+                        )
+                        if paper_bridge_ratio < 0.25:
+                            continue
+
+                    if edge_validation_enabled:
+                        edge_pairs_tested += 1
+                        if not has_exposed_index_edge(
+                            rank_component, suit_component, dx, dy, distance
+                        ):
+                            # The outermost card can be cut off/overlapped so
+                            # neither glyph has a clean felt sample outside its
+                            # index edge. Permit only a tight far-right pair
+                            # when the rank/suit gap is still on white paper.
+                            right_edge_pair = (
+                                rank_component["center"][0] >= width * 0.50
+                                and suit_component["center"][0] >= width * 0.50
+                                and 30.0 <= distance <= 66.0
+                                and 6.0 <= horizontal_gap <= 46.0
+                                and paper_bridge_ratio >= 0.25
+                            )
+                            if not right_edge_pair:
+                                edge_pairs_rejected += 1
+                                continue
+                            edge_validation_fallbacks += 1
+
+                    # Prefer the usual printed index spacing and a modest tilt,
+                    # but retain a broad angle range for the outer cards in a fan.
+                    geometry_penalty = (
+                        abs(distance - 58.0) * 0.00085
+                        + abs(angle_degrees) * 0.00075
+                        + abs(horizontal_gap - 8.0) * 0.00012
+                    )
+                    geometric_by_rank.setdefault(rank_index, []).append({
+                        "rank_index": rank_index,
+                        "far_right_pair": bool(
+                            rx >= width * 0.50 and sx >= width * 0.50
+                            and 30.0 <= distance <= 66.0
+                            and 6.0 <= horizontal_gap <= 46.0
+                            and paper_bridge_ratio >= 0.25
+                        ),
+                        "suit_index": suit_index,
+                        "distance": distance,
+                        "angle_degrees": angle_degrees,
+                        "center_angle_degrees": center_angle_degrees,
+                        "baseline_dy": baseline_dy,
+                        "dx": float(dx),
+                        "dy": float(dy),
+                        "horizontal_gap": float(horizontal_gap),
+                        "layout": layout,
+                        "paper_bridge_ratio": paper_bridge_ratio,
+                        "geometry_penalty": float(geometry_penalty)
+                        + (0.004 if layout == "vertical" else 0.0),
+                    })
+                    rank_candidate_indices.add(rank_index)
+                    suit_candidate_indices.add(suit_index)
+
+        # Limit ambiguous neighbours per left-hand symbol. This keeps OCR work
+        # bounded while retaining alternate geometric hypotheses for occlusion.
+        geometric_pairs: list[dict[str, Any]] = []
+        for candidates_for_rank in geometric_by_rank.values():
+            candidates_for_rank.sort(key=lambda item: item["geometry_penalty"])
+            geometric_pairs.extend(candidates_for_rank[:10])
+        geometric_pairs.sort(key=lambda item: item["geometry_penalty"])
+        geometric_pairs = geometric_pairs[:128]
+
+        pairable_indices = rank_candidate_indices | suit_candidate_indices
+        components: list[dict[str, Any]] = []
+        for component_index, raw in enumerate(raw_components):
+            if component_index not in pairable_indices:
+                continue
+            component = {**raw, "id": component_index + 1}
+            components.append(component)
+            x1, y1, x2, y2 = component["bbox"]
+            color = (0, 0, 255) if component["color"] == "red" else (255, 180, 0)
+            cv2.rectangle(component_overlay, (x1, y1), (x2, y2), color, 1)
+            cv2.putText(
+                component_overlay, str(component["id"]),
+                (x1, max(14, y1 - 3)),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.32, color, 1, cv2.LINE_AA,
+            )
+
+        classification_started = time.perf_counter()
+        templates = self.recognizer.templates
+        pair_inputs: list[np.ndarray] = []
+        pair_roles: list[str] = []
+        pair_allowed_suits: list[set[str] | None] = []
+        pair_views: list[tuple[int, float]] = []
+        for pair_index, pair in enumerate(geometric_pairs):
+            rank_component = raw_components[pair["rank_index"]]
+            suit_component = raw_components[pair["suit_index"]]
+            # Keep the raw crop as a fallback and test both independent angle
+            # estimators. This protects symbols whose font silhouette shifts
+            # the connected-component centre or bottom edge away from baseline.
+            views = [0.0, pair["center_angle_degrees"], pair["angle_degrees"]]
+            unique_views: list[float] = []
+            for view in views:
+                normalized_view = 0.0 if abs(view) < 1.5 else float(view)
+                if not any(abs(normalized_view - old) < 2.0 for old in unique_views):
+                    unique_views.append(normalized_view)
+            for view_angle in unique_views:
+                pair_inputs.append(self._rotate_glyph(rank_component["crop"], view_angle))
+                pair_roles.append("rank")
+                pair_allowed_suits.append(None)
+                pair_views.append((pair_index, view_angle))
+
+                pair_inputs.append(self._rotate_glyph(suit_component["crop"], view_angle))
+                pair_roles.append("suit")
+                pair_allowed_suits.append(
+                    {"H", "D"} if suit_component["color"] == "red" else {"S", "C"}
+                )
+                pair_views.append((pair_index, view_angle))
+
+        pair_features = templates.extract_features(pair_inputs, executor=executor)
+        pair_classifications = templates.classify_features(
+            pair_features, pair_roles, pair_allowed_suits
+        )
+        best_predictions: list[dict[str, Any]] = [
+            {
+                "rank_result": ("?", 0.0),
+                "suit_result": ("?", 0.0),
+                "rank_angle": 0.0,
+                "suit_angle": 0.0,
+            }
+            for _ in geometric_pairs
+        ]
+        for (pair_index, view_angle), role, classification in zip(
+            pair_views, pair_roles, pair_classifications
+        ):
+            result = classification[0] if role == "rank" else classification[1]
+            current = best_predictions[pair_index]
+            result_key = "rank_result" if role == "rank" else "suit_result"
+            angle_key = "rank_angle" if role == "rank" else "suit_angle"
+            if result[1] > current[result_key][1]:
+                current[result_key] = result
+                current[angle_key] = view_angle
+
+        pair_predictions: list[dict[str, Any]] = []
+        for pair_index, pair in enumerate(geometric_pairs):
+            pair_predictions.append({**pair, **best_predictions[pair_index]})
+
+        # The best of raw, centre-derived and baseline-derived views is the
+        # starting point. For low-confidence glyphs, refine it in a narrow
+        # +/-8 degree neighbourhood. Only the uncertain role is re-evaluated.
+        rotation_jobs: list[tuple[int, str, float]] = []
+        for pair_index, pair in enumerate(pair_predictions):
+            if pair["rank_result"][1] < 0.78:
+                rotation_jobs.extend(
+                    (pair_index, "rank", pair["rank_angle"] + offset)
+                    for offset in (-8.0, 8.0)
+                )
+            if pair["suit_result"][1] < 0.78:
+                rotation_jobs.extend(
+                    (pair_index, "suit", pair["suit_angle"] + offset)
+                    for offset in (-8.0, 8.0)
+                )
+
+        if rotation_jobs:
+            retry_crops: list[np.ndarray] = []
+            retry_roles: list[str] = []
+            retry_allowed: list[set[str] | None] = []
+            for pair_index, role, adjusted_angle in rotation_jobs:
+                pair = pair_predictions[pair_index]
+                component_index = (
+                    pair["rank_index"] if role == "rank" else pair["suit_index"]
+                )
+                component = raw_components[component_index]
+                retry_crops.append(
+                    self._rotate_glyph(component["crop"], adjusted_angle)
+                )
+                retry_roles.append(role)
+                retry_allowed.append(
+                    {"H", "D"} if role == "suit" and component["color"] == "red"
+                    else {"S", "C"} if role == "suit"
+                    else None
+                )
+            retry_features = templates.extract_features(
+                retry_crops, executor=executor
+            )
+            retry_results = templates.classify_features(
+                retry_features, retry_roles, retry_allowed
+            )
+            for (pair_index, role, adjusted_angle), result in zip(rotation_jobs, retry_results):
+                pair = pair_predictions[pair_index]
+                current_key = "rank_result" if role == "rank" else "suit_result"
+                angle_key = "rank_angle" if role == "rank" else "suit_angle"
+                current = pair[current_key]
+                candidate = result[0] if role == "rank" else result[1]
+                if candidate[1] > current[1]:
+                    pair[current_key] = candidate
+                    pair[angle_key] = adjusted_angle
+
+        # The isolated top-left fragment of a face-card index is already
+        # aligned to the screen crop. Small deskew rotations can distort the
+        # open tail of Q and make HOG prefer K by only a few confidence points.
+        # Keep the raw Q prediction when that narrow margin is not decisive.
+        for pair in pair_predictions:
+            rank_component = raw_components[pair["rank_index"]]
+            if rank_component.get("fragment_kind") == "top_left_prefix":
+                raw_rank = templates.classify_rank(rank_component["crop"])
+                best_rank, best_confidence = pair["rank_result"]
+                if (
+                    raw_rank[0] == "Q"
+                    and raw_rank[1] >= 0.53
+                    and best_rank != "Q"
+                    and best_confidence - raw_rank[1] <= 0.08
+                ):
+                    pair["rank_result"] = raw_rank
+                    pair["rank_angle"] = 0.0
+
+            pair["deskew_angle_degrees"] = (
+                pair["rank_angle"] + pair["suit_angle"]
+            ) / 2.0
+
+        classification_ms = (time.perf_counter() - classification_started) * 1000.0
+
+        pair_options: list[dict[str, Any]] = []
+        for pair in pair_predictions:
+            rank_comp = raw_components[pair["rank_index"]]
+            suit_comp = raw_components[pair["suit_index"]]
+            rank, rank_conf = pair["rank_result"]
+            suit, suit_conf = pair["suit_result"]
+            # Let the joint pair score decide borderline fragments: a clear
+            # suit can compensate for a slightly occluded rank and vice versa.
+            if rank_conf < 0.55 or suit_conf < 0.50:
+                continue
+            if native_widescreen:
+                rank_height = rank_comp["bbox"][3] - rank_comp["bbox"][1]
+                # Tiny horizontal slivers are often the lower tail of a face
+                # illustration, not a complete rank index.
+                if rank_height < 13:
+                    continue
+            score = (
+                0.58 * rank_conf
+                + 0.42 * suit_conf
+                - abs(pair["deskew_angle_degrees"]) * 0.0012
+                - abs(pair["distance"] - 58.0) * 0.00045
+            )
+            minimum_pair_score = 0.64 if pair.get("far_right_pair") else 0.68
+            if score < minimum_pair_score:
+                continue
+            pair_options.append({
+                "rank_comp": {**rank_comp, "id": pair["rank_index"] + 1},
+                "suit_comp": {**suit_comp, "id": pair["suit_index"] + 1},
+                "rank": rank,
+                "suit": suit,
+                "rank_confidence": float(rank_conf),
+                "suit_confidence": float(suit_conf),
+                "score": float(score),
+                "dx": pair["dx"],
+                "dy": pair["dy"],
+                "distance": pair["distance"],
+                "angle_degrees": pair["angle_degrees"],
+                "center_angle_degrees": pair["center_angle_degrees"],
+                "baseline_dy": pair["baseline_dy"],
+                "deskew_angle_degrees": pair["deskew_angle_degrees"],
+                "horizontal_gap": pair["horizontal_gap"],
+                "layout": pair["layout"],
+            })
+
+        pair_options.sort(key=lambda item: item["score"], reverse=True)
+        selected_pair_options = self._select_non_conflicting_pairs(pair_options)
+        fan_detections: list[CardDetection] = []
+        pair_reports: list[dict[str, Any]] = []
+        rejected_pairs = 0
+        for option in selected_pair_options:
+            rank_comp = option["rank_comp"]
+            suit_comp = option["suit_comp"]
+
+            rank = option["rank"]
+            suit = option["suit"]
+            rank_conf = float(option["rank_confidence"])
+            suit_conf = float(option["suit_confidence"])
+            confidence = float(np.sqrt(max(0.0, rank_conf * suit_conf)))
+            if rank == "?" or suit == "?" or confidence < max(0.58, self.config.min_confidence - 0.08):
+                rejected_pairs += 1
+                continue
+
+            rx, ry = rank_comp["center"]
+            sx, sy = suit_comp["center"]
+            dx, dy = sx - rx, sy - ry
+            rank_box = rank_comp["bbox"]
+            suit_box = suit_comp["bbox"]
+
+            # Keep the small index outline for diagnostics, but use an estimated
+            # full-card quadrilateral for the visible overlay and duplicate merge.
+            theta = np.radians(float(option["deskew_angle_degrees"]))
+            ux, uy = float(np.cos(theta)), float(np.sin(theta))
+            length = max(1.0, float(np.hypot(dx, dy)))
+            ux_pair, uy_pair = dx / length, dy / length
+            if option.get("layout") == "vertical":
+                along_start = -(rank_box[3] - rank_box[1]) / 2.0 - 4.0
+                along_end = (suit_box[3] - suit_box[1]) / 2.0 + 4.0
+                half_width = max(
+                    rank_box[2] - rank_box[0], suit_box[2] - suit_box[0]
+                ) * 0.72 + 5.0
+                index_start = np.array(
+                    [rx + ux_pair * along_start, ry + uy_pair * along_start],
+                    dtype=np.float32,
+                )
+                index_end = np.array(
+                    [sx + ux_pair * along_end, sy + uy_pair * along_end],
+                    dtype=np.float32,
+                )
+                index_right = np.asarray([uy_pair, -ux_pair], dtype=np.float32)
+                index_quad = np.array([
+                    index_start - index_right * half_width,
+                    index_start + index_right * half_width,
+                    index_end + index_right * half_width,
+                    index_end - index_right * half_width,
+                ], dtype=np.float32)
+            else:
+                along_start = -(rank_box[2] - rank_box[0]) / 2.0 - 4.0
+                along_end = (suit_box[2] - suit_box[0]) / 2.0 + 4.0
+                half_height = max(
+                    rank_box[3] - rank_box[1], suit_box[3] - suit_box[1]
+                ) * 0.62 + 5.0
+                index_start = np.array(
+                    [rx + ux_pair * along_start, ry + uy_pair * along_start],
+                    dtype=np.float32,
+                )
+                index_end = np.array(
+                    [sx + ux_pair * along_end, sy + uy_pair * along_end],
+                    dtype=np.float32,
+                )
+                index_down = np.asarray([-uy_pair, ux_pair], dtype=np.float32)
+                index_quad = np.array([
+                    index_start - index_down * half_height,
+                    index_end - index_down * half_height,
+                    index_end + index_down * half_height,
+                    index_start + index_down * half_height,
+                ], dtype=np.float32)
+            card_quad = self._fan_card_quad(
+                rank_box,
+                suit_box,
+                float(option["deskew_angle_degrees"]),
+                str(option.get("layout", "horizontal")),
+            )
+            # A clipped/partly hidden card may extend beyond the desktop edge.
+            # Keep its reconstructed polygon inside the captured image.
+            card_quad[:, 0] = np.clip(card_quad[:, 0], 0, width - 1)
+            card_quad[:, 1] = np.clip(card_quad[:, 1], 0, height - 1)
+            index_quad[:, 0] = np.clip(index_quad[:, 0], 0, width - 1)
+            index_quad[:, 1] = np.clip(index_quad[:, 1], 0, height - 1)
+            card_bbox = self._quad_bbox(card_quad)
+            index_bbox = self._quad_bbox(index_quad)
+            card_quad_tuple = tuple((int(round(x)), int(round(y))) for x, y in card_quad)
+            index_quad_tuple = tuple((int(round(x)), int(round(y))) for x, y in index_quad)
+            anchor = ((rx + sx) / 2.0, (ry + sy) / 2.0)
+
+            pair_reports.append({
+                "rank": rank, "suit": suit,
+                "confidence": round(confidence, 4),
+                "rank_confidence": round(rank_conf, 4),
+                "suit_confidence": round(suit_conf, 4),
+                "rank_bbox": list(rank_box), "suit_bbox": list(suit_box),
+                "bbox": [int(v) for v in card_bbox],
+                "index_bbox": [int(v) for v in index_bbox],
+                "index_quad": [list(point) for point in index_quad_tuple],
+                "card_quad": [list(point) for point in card_quad_tuple],
+                "angle_degrees": round(float(option["angle_degrees"]), 2),
+                "center_angle_degrees": round(float(option.get("center_angle_degrees", 0.0)), 2),
+                "baseline_dy": round(float(option.get("baseline_dy", 0.0)), 2),
+                "deskew_angle_degrees": round(float(option["deskew_angle_degrees"]), 2),
+                "index_distance": round(float(option["distance"]), 2),
+                "horizontal_gap": round(float(option["horizontal_gap"]), 2),
+                "status": "recognized",
+                "pair_score": round(float(option["score"]), 4),
+            })
+
+            fan_detections.append(CardDetection(
+                rank=rank,
+                suit=suit,
+                confidence=confidence,
+                rank_confidence=rank_conf,
+                suit_confidence=suit_conf,
+                quad=card_quad_tuple,
+                bbox=card_bbox,
+                anchor=anchor,
+            ))
+            # Green = reconstructed card footprint; cyan = observed index strip.
+            cv2.polylines(
+                component_overlay,
+                [np.asarray(card_quad_tuple, dtype=np.int32).reshape((-1, 1, 2))],
+                True, (0, 255, 0), 2, cv2.LINE_AA,
+            )
+            cv2.polylines(
+                component_overlay,
+                [np.asarray(index_quad_tuple, dtype=np.int32).reshape((-1, 1, 2))],
+                True, (255, 255, 0), 1, cv2.LINE_AA,
+            )
+            cv2.putText(
+                component_overlay, f"{rank}{suit} {confidence:.2f}",
+                (max(0, card_bbox[0]), max(15, card_bbox[1] - 3)),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.42, (0, 255, 0), 1, cv2.LINE_AA,
+            )
+
+        debug_masks["fan_components"] = component_overlay
+        fan_diag = {
+            "enabled": True,
+            "search_region": [left, top, right, bottom],
+            "index_edge_validation_enabled": edge_validation_enabled,
+            "index_edge_pairs_tested": edge_pairs_tested,
+            "index_edge_pairs_rejected": edge_pairs_rejected,
+            "index_edge_fallbacks": edge_validation_fallbacks,
+            "search_region_pixels": int((right - left) * (bottom - top)),
+            "components": len(components),
+            "rank_role_components": len(rank_candidate_indices),
+            "suit_role_components": len(suit_candidate_indices),
+            "dual_role_components": len(rank_candidate_indices & suit_candidate_indices),
+            "geometric_hypotheses": len(geometric_pairs),
+            "deskewed_pairs": len(pair_predictions),
+            "rotation_retries": len(rotation_jobs),
+            "classification_ms": round(classification_ms, 2),
+            "pair_candidates": len(pair_options),
+            "selected_pairs": len(selected_pair_options),
+            "matching_strategy": "maximum_weight_conflict_free",
+            "accepted": len(fan_detections),
+            "rejected": rejected_pairs,
+            "components_debug": [
+                {
+                    "id": index + 1,
+                    "color": item["color"],
+                    "bbox": list(item["bbox"]),
+                    "area": int(item["area"]),
+                }
+                for index, item in enumerate(raw_components)
+                if index in pairable_indices
+            ],
+            "hypotheses": [
+                {
+                    "rank_component_id": int(item["rank_index"] + 1),
+                    "suit_component_id": int(item["suit_index"] + 1),
+                    "rank": item["rank_result"][0],
+                    "rank_confidence": round(float(item["rank_result"][1]), 4),
+                    "suit": item["suit_result"][0],
+                    "suit_confidence": round(float(item["suit_result"][1]), 4),
+                    "center_angle_degrees": round(float(item["center_angle_degrees"]), 2),
+                    "baseline_angle_degrees": round(float(item["angle_degrees"]), 2),
+                    "deskew_angle_degrees": round(float(item["deskew_angle_degrees"]), 2),
+                    "distance": round(float(item["distance"]), 2),
+                    "horizontal_gap": round(float(item["horizontal_gap"]), 2),
+                    "layout": item.get("layout", "horizontal"),
+                    "paper_bridge_ratio": round(float(item.get("paper_bridge_ratio", 0.0)), 3),
+                    "eligible": any(
+                        option["rank_comp"]["id"] == item["rank_index"] + 1
+                        and option["suit_comp"]["id"] == item["suit_index"] + 1
+                        for option in pair_options
+                    ),
+                }
+                for item in pair_predictions[:128]
+            ],
+            "candidates": pair_reports,
+        }
+        return fan_detections, fan_diag, debug_masks
+
+    def _extract_mask_candidates(
+        self,
+        mask_name: str,
+        mask: np.ndarray,
+        scale: float,
+        min_area: float,
+        max_area: float,
+    ) -> tuple[list[dict[str, Any]], dict[str, int]]:
+        """Extract independent geometry candidates from one threshold mask."""
+        contours, _ = cv2.findContours(mask.copy(), cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+        ordered = sorted(contours, key=cv2.contourArea, reverse=True)
+        considered = ordered[:800]
+        counts: Counter[str] = Counter()
+        counts["contours_total"] = len(contours)
+        counts["contours_examined"] = len(considered)
+        counts["contours_skipped_limit"] = max(0, len(ordered) - len(considered))
+        found: list[dict[str, Any]] = []
+
+        for contour in considered:
+            area = float(cv2.contourArea(contour))
+            if area < min_area * 0.20:
+                counts["reject_contour_too_small"] += 1
+                continue
+            if area > max_area:
+                counts["reject_contour_too_large"] += 1
+                continue
+
+            rect = cv2.minAreaRect(contour)
+            rw, rh = rect[1]
+            if rw < 2 or rh < 2:
+                counts["reject_degenerate_rect"] += 1
+                continue
+            long_side, short_side = max(rw, rh), min(rw, rh)
+            ratio = short_side / max(1.0, long_side)
+            if not (0.50 <= ratio <= 0.88):
+                counts["reject_aspect_ratio"] += 1
+                continue
+
+            rect_area = float(rw * rh)
+            fill = area / max(1.0, rect_area)
+            if fill < 0.40 or fill > 1.25:
+                counts["reject_fill_ratio"] += 1
+                continue
+            if rect_area < min_area:
+                counts["reject_rect_too_small"] += 1
+                continue
+            if rect_area > max_area:
+                counts["reject_rect_too_large"] += 1
+                continue
+
+            quad = cv2.boxPoints(rect).astype(np.float32)
+            perimeter = cv2.arcLength(contour, True)
+            approx = cv2.approxPolyDP(contour, 0.025 * perimeter, True)
+            if len(approx) == 4 and cv2.isContourConvex(approx):
+                approx_quad = approx.reshape(4, 2).astype(np.float32)
+                qarea = abs(cv2.contourArea(approx_quad))
+                if qarea >= rect_area * 0.60:
+                    quad = approx_quad
+
+            score = (
+                0.55 * (1.0 - min(1.0, abs(ratio - 0.715) / 0.22))
+                + 0.45 * max(0.0, min(1.0, fill))
+            )
+            if scale < 1.0:
+                quad /= scale
+            bbox = self._quad_bbox(quad)
+            diagnostic = {
+                "mask": mask_name,
+                "bbox": [int(v) for v in bbox],
+                "quad": [[int(x), int(y)] for x, y in quad],
+                "contour_area": round(area / (scale * scale), 1),
+                "rect_area": round(rect_area / (scale * scale), 1),
+                "ratio": round(float(ratio), 4),
+                "fill": round(float(fill), 4),
+                "score": round(float(score), 4),
+                "status": "pending_dedup",
+            }
+            found.append({
+                "quad": quad,
+                "score": score,
+                "bbox": bbox,
+                "diagnostic": diagnostic,
+            })
+            counts["passed_geometry"] += 1
+
+        return found, dict(counts)
+
+    def _recognize_candidate(
+        self,
+        frame: np.ndarray,
+        index: int,
+        candidate: dict[str, Any],
+        green_bounds_full: list[int] | None,
+    ) -> tuple[CardDetection | None, dict[str, Any], bool, bool]:
+        """Recognize one already-deduplicated rectangle without shared mutation."""
+        diagnostic = candidate["diagnostic"]
+        bbox = self._quad_bbox(candidate["quad"])
+
+        if green_bounds_full is not None:
+            card_center_x = (bbox[0] + bbox[2]) / 2.0
+            table_left, table_right = green_bounds_full
+            if card_center_x < table_left - 10 or card_center_x > table_right + 10:
+                diagnostic["recognition_status"] = "outside_detected_green_table"
+                return None, {
+                    "candidate": index + 1,
+                    "bbox": diagnostic["bbox"],
+                    "status": "outside_detected_green_table",
+                }, True, False
+
+        warped = warp_card(frame, candidate["quad"])
+        if warped is None:
+            diagnostic["recognition_status"] = "warp_failed"
+            return None, {
+                "candidate": index + 1,
+                "status": "warp_failed",
+            }, False, False
+
+        white_ratio = self._white_card_surface_ratio(warped)
+        diagnostic["white_surface_ratio"] = round(white_ratio, 4)
+        if white_ratio < 0.52:
+            diagnostic["recognition_status"] = "not_white_card_surface"
+            return None, {
+                "candidate": index + 1,
+                "bbox": diagnostic["bbox"],
+                "status": "not_white_card_surface",
+                "white_surface_ratio": round(white_ratio, 4),
+            }, False, True
+
+        recognized = self.recognizer.recognize(warped)
+        diagnostic["recognized_rank"] = recognized.rank
+        diagnostic["recognized_suit"] = recognized.suit
+        diagnostic["confidence"] = round(float(recognized.confidence), 4)
+        diagnostic["rank_confidence"] = round(float(recognized.rank_confidence), 4)
+        diagnostic["suit_confidence"] = round(float(recognized.suit_confidence), 4)
+        diagnostic["recognition_orientation"] = int(recognized.orientation)
+
+        if recognized.confidence < self.config.min_confidence:
+            diagnostic["recognition_status"] = "below_min_confidence"
+            status = "below_min_confidence"
+            detection = None
+        elif recognized.rank == "?" or recognized.suit == "?":
+            diagnostic["recognition_status"] = "unknown_rank_or_suit"
+            status = "unknown_rank_or_suit"
+            detection = None
+        else:
+            diagnostic["recognition_status"] = "recognized"
+            status = "recognized"
+            detection = CardDetection(
+                rank=recognized.rank,
+                suit=recognized.suit,
+                confidence=recognized.confidence,
+                rank_confidence=recognized.rank_confidence,
+                suit_confidence=recognized.suit_confidence,
+                quad=tuple((int(x), int(y)) for x, y in candidate["quad"]),
+                bbox=bbox,
+            )
+
+        return detection, {
+            "candidate": index + 1,
+            "bbox": diagnostic["bbox"],
+            "status": status,
+            "rank": recognized.rank,
+            "suit": recognized.suit,
+            "confidence": round(float(recognized.confidence), 4),
+            "white_surface_ratio": round(white_ratio, 4),
+        }, False, False
+
+    def prepare_frame(self, frame: np.ndarray) -> PreparedAnalysis:
+        """Stage 1: resize the screen and build reusable masks/scene metadata."""
+        if frame is None or frame.size == 0:
+            raise ValueError("empty_frame")
+
+        analysis_started = time.perf_counter()
+        height, width = frame.shape[:2]
+        scale = min(1.0, self.config.processing_width / max(1, width))
+        small = (
+            cv2.resize(
+                frame,
+                (max(1, int(width * scale)), max(1, int(height * scale))),
+                interpolation=cv2.INTER_AREA,
+            )
+            if scale < 1
+            else frame
+        )
+        sh, sw = small.shape[:2]
+        screen_area = float(sw * sh)
+        min_area = max(float(self.config.min_card_area), screen_area * 0.00035)
+        max_area = screen_area * 0.28
+        masks = self._candidate_masks(small)
+        debug_masks = {name: mask for name, mask in masks}
+        debug_masks["working_frame"] = small
+        green_bounds_small = self._green_table_bounds(small)
+        green_bounds_full = (
+            [
+                int(round(green_bounds_small[0] / scale)),
+                int(round(green_bounds_small[1] / scale)),
+            ]
+            if green_bounds_small is not None else None
+        )
+        preprocess_finished = time.perf_counter()
+
+        diagnostics: dict[str, Any] = {
+            "frame_shape": [
+                int(height), int(width),
+                int(frame.shape[2]) if frame.ndim == 3 else 1,
+            ],
+            "working_shape": [int(sh), int(sw)],
+            "scale": round(float(scale), 5),
+            "processing_width": int(self.config.processing_width),
+            "min_card_area_working_px": round(min_area, 1),
+            "max_card_area_working_px": round(max_area, 1),
+            "configured_min_card_area": int(self.config.min_card_area),
+            "ratio_range": [0.50, 0.88],
+            "fill_range": [0.40, 1.25],
+            "scene_profile": "green_table" if green_bounds_small is not None else "generic",
+            "green_table_bounds_full_px": green_bounds_full,
+            "white_card_surface_min_ratio": 0.52,
+            "masks": {},
+            "candidates_before_dedup": 0,
+            "candidates_after_dedup": 0,
+            "candidates": [],
+            "recognized": [],
+            "timings_ms": {},
+        }
+        return PreparedAnalysis(
+            frame=frame,
+            scale=scale,
+            green_bounds_full=green_bounds_full,
+            min_area=min_area,
+            max_area=max_area,
+            masks=masks,
+            diagnostics=diagnostics,
+            debug_masks=debug_masks,
+            analysis_started=analysis_started,
+            preprocess_finished=preprocess_finished,
+        )
+
+    def extract_candidates(
+        self,
+        prepared: PreparedAnalysis,
+        executor: Executor | None = None,
+    ) -> CandidateAnalysis:
+        """Stage 2: extract contours, rank candidates and deduplicate geometry."""
+        diagnostics = prepared.diagnostics
+        mask_jobs = list(prepared.masks)
+        if executor is not None and len(mask_jobs) > 1:
+            scanned_masks = list(executor.map(
+                lambda item: self._extract_mask_candidates(
+                    item[0], item[1], prepared.scale,
+                    prepared.min_area, prepared.max_area,
+                ),
+                mask_jobs,
+            ))
+        else:
+            scanned_masks = [
+                self._extract_mask_candidates(
+                    name, mask, prepared.scale, prepared.min_area, prepared.max_area
+                )
+                for name, mask in mask_jobs
+            ]
+
+        found: list[dict[str, Any]] = []
+        for (mask_found, mask_counts), (mask_name, _mask) in zip(scanned_masks, mask_jobs):
+            found.extend(mask_found)
+            diagnostics["masks"][mask_name] = mask_counts
+
+        # Keep the report bounded; the counters above still include all examined contours.
+        found.sort(key=lambda item: item["score"], reverse=True)
+        diagnostics["candidates_before_dedup"] = len(found)
+        selected: list[dict[str, Any]] = []
+        selected_boxes: list[tuple[int, int, int, int]] = []
+        for candidate in found:
+            bbox = candidate["bbox"]
+            duplicate = any(self._iou(bbox, prev) > 0.58 for prev in selected_boxes)
+            if not duplicate:
+                duplicate = any(
+                    abs((bbox[0] + bbox[2]) / 2 - (prev[0] + prev[2]) / 2) < 12
+                    and abs((bbox[1] + bbox[3]) / 2 - (prev[1] + prev[3]) / 2) < 12
+                    for prev in selected_boxes
+                )
+            if duplicate:
+                candidate["diagnostic"]["status"] = "duplicate_overlap"
+                continue
+            candidate["diagnostic"]["status"] = "selected_for_recognition"
+            selected.append(candidate)
+            selected_boxes.append(bbox)
+            if len(selected) >= self.config.max_candidates:
+                break
+
+        selected_ids = {id(item) for item in selected}
+        for candidate in found:
+            if (
+                id(candidate) not in selected_ids
+                and candidate["diagnostic"]["status"] == "pending_dedup"
+            ):
+                candidate["diagnostic"]["status"] = "max_candidates_limit"
+
+        diagnostics["candidates_after_dedup"] = len(selected)
+        # Include the strongest 250 shape candidates for useful but bounded F9 reports.
+        diagnostics["candidates"] = [item["diagnostic"] for item in found[:250]]
+        return CandidateAnalysis(
+            prepared=prepared,
+            selected=selected,
+            contours_finished=time.perf_counter(),
+        )
+
+    def recognize_candidates(
+        self,
+        candidate_frame: CandidateAnalysis,
+        executor: Executor | None = None,
+    ) -> tuple[list[CardDetection], dict[str, Any], dict[str, np.ndarray]]:
+        """Stage 3: recognize card glyphs, detect hand indices and merge results."""
+        prepared = candidate_frame.prepared
+        frame = prepared.frame
+        green_bounds_full = prepared.green_bounds_full
+        diagnostics = prepared.diagnostics
+        debug_masks = prepared.debug_masks
+        selected = candidate_frame.selected
+
+        jobs = list(enumerate(selected))
+
+        def recognize_job(job):
+            index, candidate = job
+            return self._recognize_candidate(frame, index, candidate, green_bounds_full)
+
+        if executor is not None and len(jobs) > 1:
+            recognized_jobs = list(executor.map(recognize_job, jobs))
+        else:
+            recognized_jobs = [recognize_job(job) for job in jobs]
+
+        results: list[CardDetection] = []
+        for detection, report, outside_table, non_card in recognized_jobs:
+            if detection is not None:
+                results.append(detection)
+            diagnostics["recognized"].append(report)
+        full_cards_finished = time.perf_counter()
+
+        trump_diagnostics, trump_debug = self._detect_trump_suit(frame)
+        diagnostics["trump"] = trump_diagnostics
+        debug_masks.update(trump_debug)
+
+        fan_results, fan_diagnostics, fan_debug = self._detect_fan_indices(
+            frame, green_bounds_full, [], executor=executor
+        )
+        diagnostics["fan_index"] = fan_diagnostics
+        debug_masks.update(fan_debug)
+
+        merged_results = list(results)
+        fan_added = 0
+        fan_replaced = 0
+        fan_duplicates = 0
+        for fan_item in fan_results:
+            center = fan_item.anchor or (
+                (fan_item.bbox[0] + fan_item.bbox[2]) / 2.0,
+                (fan_item.bbox[1] + fan_item.bbox[3]) / 2.0,
+            )
+            matching: list[tuple[int, float, bool]] = []
+            # Only compare a hand-index detection against full-card detections.
+            # Estimated fan quadrilaterals overlap by design; comparing a new
+            # fan card with an already-added fan card suppresses valid neighbours.
+            for existing_index, old in enumerate(results):
+                polygon = np.asarray(old.quad, dtype=np.float32).reshape((-1, 1, 2))
+                inside_quad = cv2.pointPolygonTest(
+                    polygon, (float(center[0]), float(center[1])), False
+                ) >= 0
+                x1, y1, x2, y2 = old.bbox
+                inside_bbox = (
+                    x1 - 5 <= center[0] <= x2 + 5
+                    and y1 - 5 <= center[1] <= y2 + 5
+                )
+                if inside_quad or inside_bbox:
+                    same_card = old.rank == fan_item.rank and old.suit == fan_item.suit
+                    area = max(1.0, float((x2 - x1) * (y2 - y1)))
+                    matching.append((existing_index, area, same_card))
+
+            if matching:
+                matching.sort(key=lambda value: (value[2], -value[1]), reverse=True)
+                match_index = matching[0][0]
+                old = merged_results[match_index]
+                same_card = old.rank == fan_item.rank and old.suit == fan_item.suit
+                if same_card and fan_item.confidence > old.confidence:
+                    # Keep the full-card outline but upgrade the label using
+                    # the exposed index. Preserve its index anchor for future merges.
+                    merged_results[match_index] = CardDetection(
+                        rank=fan_item.rank,
+                        suit=fan_item.suit,
+                        confidence=fan_item.confidence,
+                        rank_confidence=fan_item.rank_confidence,
+                        suit_confidence=fan_item.suit_confidence,
+                        quad=old.quad,
+                        bbox=old.bbox,
+                        anchor=fan_item.anchor,
+                    )
+                    fan_replaced += 1
+                    fan_item_status = "replaced_weaker_full_card"
+                elif not same_card and fan_item.confidence >= old.confidence + 0.08:
+                    merged_results[match_index] = fan_item
+                    fan_replaced += 1
+                    fan_item_status = "replaced_mismatched_full_card"
+                else:
+                    fan_duplicates += 1
+                    fan_item_status = "duplicate_full_card"
+            else:
+                merged_results.append(fan_item)
+                fan_added += 1
+                fan_item_status = "recognized"
+
+            for report in fan_diagnostics.get("candidates", []):
+                if (
+                    report.get("rank") == fan_item.rank
+                    and report.get("suit") == fan_item.suit
+                    and report.get("bbox") == list(fan_item.bbox)
+                ):
+                    report["status"] = fan_item_status
+                    break
+
+        fan_diagnostics["accepted"] = fan_added + fan_replaced
+        fan_diagnostics["added_to_overlay"] = fan_added
+        fan_diagnostics["replaced_weaker_or_mismatched"] = fan_replaced
+        fan_diagnostics["duplicates_suppressed"] = fan_duplicates
+
+        for fan_item in fan_diagnostics.get("candidates", []):
+            if fan_item.get("status") not in {
+                "recognized", "replaced_weaker_full_card",
+                "replaced_mismatched_full_card", "duplicate_full_card",
+            }:
+                continue
+            fan_quad = fan_item.get("card_quad") or [
+                list(point) for point in self._axis_aligned_quad(tuple(fan_item["bbox"]))
+            ]
+            diagnostics["candidates"].append({
+                "mask": "fan-index",
+                "bbox": fan_item["bbox"],
+                "quad": fan_quad,
+                "status": "selected_for_recognition",
+                "recognition_status": fan_item["status"],
+                "recognized_rank": fan_item["rank"],
+                "recognized_suit": fan_item["suit"],
+                "confidence": fan_item["confidence"],
+                "rank_confidence": fan_item["rank_confidence"],
+                "suit_confidence": fan_item["suit_confidence"],
+                "rank_component_bbox": fan_item["rank_bbox"],
+                "suit_component_bbox": fan_item["suit_bbox"],
+                "fan_angle_degrees": fan_item["angle_degrees"],
+                "index_bbox": fan_item.get("index_bbox"),
+            })
+
+        fan_finished = time.perf_counter()
+        diagnostics["timings_ms"] = {
+            "preprocess": round(
+                (prepared.preprocess_finished - prepared.analysis_started) * 1000.0, 2
+            ),
+            "contours_and_dedup": round(
+                (candidate_frame.contours_finished - prepared.preprocess_finished) * 1000.0, 2
+            ),
+            "full_cards": round(
+                (full_cards_finished - candidate_frame.contours_finished) * 1000.0, 2
+            ),
+            "fan_and_merge": round((fan_finished - full_cards_finished) * 1000.0, 2),
+            "total": round((fan_finished - prepared.analysis_started) * 1000.0, 2),
+        }
+        merged_results.sort(key=lambda item: (item.bbox[0], item.bbox[1]))
+        diagnostics["detections"] = len(merged_results)
+        return merged_results, diagnostics, debug_masks
+
+    def analyze(
+        self, frame: np.ndarray, executor: Executor | None = None
+    ) -> tuple[list[CardDetection], dict[str, Any], dict[str, np.ndarray]]:
+        """Synchronous compatibility API implemented through the three stages."""
+        if frame is None or frame.size == 0:
+            return [], {
+                "error": "empty_frame", "frame_shape": None,
+                "masks": {}, "candidates": [],
+            }, {}
+        prepared = self.prepare_frame(frame)
+        candidates = self.extract_candidates(prepared, executor=executor)
+        return self.recognize_candidates(candidates, executor=executor)
+
+    def detect(self, frame: np.ndarray) -> list[CardDetection]:
+        """Backward-compatible simple detection API used by tests and integrations."""
+        detections, _, _ = self.analyze(frame)
+        return detections

@@ -74,6 +74,29 @@ def _make_click_through(window: tk.Tk) -> None:
                      SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_FRAMECHANGED)
         if not ok:
             raise ctypes.WinError(ctypes.get_last_error())
+
+        # The overlay is drawn on the same desktop that DXcam captures.
+        # Exclude this top-level window from public screen-capture APIs so its
+        # labels and boxes are not misread as new card symbols on the next frame.
+        try:
+            set_affinity = user32.SetWindowDisplayAffinity
+            set_affinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+            set_affinity.restype = wintypes.BOOL
+            WDA_EXCLUDEFROMCAPTURE = 0x00000011
+            if set_affinity(hwnd, WDA_EXCLUDEFROMCAPTURE):
+                logger.info("Оверлей исключён из захвата экрана Windows.")
+            else:
+                logger.warning(
+                    "Windows не смогла исключить оверлей из захвата (код %d); "
+                    "если подписи влияют на распознавание, отключи F10.",
+                    ctypes.get_last_error(),
+                )
+        except Exception:
+            logger.warning(
+                "SetWindowDisplayAffinity недоступна; оверлей может попадать "
+                "в снимки экрана.",
+                exc_info=True,
+            )
     except Exception as exc:
         raise RuntimeError(f"Не удалось безопасно настроить прозрачное окно: {exc}") from exc
 
@@ -86,6 +109,9 @@ class OverlayApp:
         worker: CaptureWorker,
         output_queue: queue.Queue,
         stop_event,
+        *,
+        advisor_enabled: bool = False,
+        templates=None,
     ) -> None:
         self.language = language
         self.config = config
@@ -133,6 +159,17 @@ class OverlayApp:
         self._last_error = ""
         self._geometry_set = False
         self.root.protocol("WM_DELETE_WINDOW", self.close)
+        self.advisor_panel = None
+        if advisor_enabled:
+            if templates is None:
+                self.root.destroy()
+                raise RuntimeError("Для панели Durak AI не переданы шаблоны распознавания.")
+            try:
+                from .advisor import DurakAdvisorPanel
+                self.advisor_panel = DurakAdvisorPanel(self.root, templates)
+            except Exception:
+                self.root.destroy()
+                raise
         self.root.update_idletasks()
         try:
             _make_click_through(self.root)
@@ -140,7 +177,7 @@ class OverlayApp:
             self.root.destroy()
             raise
         self.root.deiconify()
-        self.root.after(100, self._poll)
+        self.root.after(16, self._poll)
 
     def _key_pressed(self, virtual_key: int) -> bool:
         if os.name != "nt":
@@ -172,12 +209,25 @@ class OverlayApp:
                 print("Не удалось сохранить диагностику. Подробности: logs/card_screen_vision.log")
         if self._key_pressed(0x79):  # F10 toggle labels
             self.show_labels = not self.show_labels
+        if self._key_pressed(0x76) and self.advisor_panel is not None:  # F7 show/hide advisor
+            try:
+                if self.advisor_panel.window.state() == "withdrawn":
+                    self.advisor_panel.show()
+                else:
+                    self.advisor_panel.hide()
+            except tk.TclError:
+                pass
         if self._key_pressed(0x7B):  # F12 exit
             self.close()
             return
 
+        if self.advisor_panel is not None and self.latest is not None:
+            try:
+                self.advisor_panel.update(self.latest)
+            except Exception:
+                logger.exception("Ошибка обновления панели Durak AI")
         self._draw()
-        self.root.after(100, self._poll)
+        self.root.after(16, self._poll)
 
     def _draw(self) -> None:
         self.canvas.delete("all")
@@ -199,6 +249,33 @@ class OverlayApp:
                 self._last_error = self.latest.error
             return
         self._last_error = ""
+        trump = (self.latest.diagnostics or {}).get("trump", {})
+        if trump.get("detected") and trump.get("suit"):
+            suit_name = self.language.suits.get(trump["suit"], trump["suit"]).upper()
+            rank = trump.get("rank")
+            if rank:
+                trump_name = self.language.card_name(rank, trump["suit"]).upper()
+            else:
+                trump_name = f"МАСТЬ: {suit_name}"
+            symbol_box = trump.get("symbol_bbox") or [8, 8, 28, 28]
+            tx1, ty1, tx2, ty2 = [int(value) for value in symbol_box]
+            text_id = self.canvas.create_text(
+                max(4, tx1),
+                max(18, ty1 - 9),
+                text=f"КОЗЫРЬ: {trump_name}",
+                anchor="sw",
+                fill="#ffffff",
+                font=("Segoe UI", 10, "bold"),
+            )
+            label_box = self.canvas.bbox(text_id)
+            if label_box:
+                self.canvas.create_rectangle(
+                    label_box[0] - 4, label_box[1] - 2,
+                    label_box[2] + 4, label_box[3] + 2,
+                    fill="#14251b", outline="#e6c84f", width=1,
+                )
+                self.canvas.tag_raise(text_id)
+
         detections = self.latest.detections
         for detection in detections:
             quad = list(detection.quad)
@@ -339,7 +416,10 @@ class OverlayApp:
         report = {
             "timestamp": datetime.now().astimezone().isoformat(),
             "capture_origin": {"x": self.latest.origin_x, "y": self.latest.origin_y},
-            "capture_fps_estimate": round(float(self.latest.fps), 3),
+            "capture_fps_estimate": round(float(self.latest.capture_fps or self.latest.fps), 3),
+            "recognition_fps_estimate": round(float(self.latest.fps), 3),
+            "processing_ms": round(float(self.latest.processing_ms), 2),
+            "frame_sequence": int(self.latest.frame_sequence),
             "detection_count": len(self.latest.detections),
             "detections": [
                 {
@@ -426,7 +506,10 @@ class OverlayApp:
 
     def run(self) -> None:
         print("Отслеживание экрана запущено.")
-        print("F8 — пауза/продолжить | F9 — сохранить диагностику | F10 — подписи вкл./выкл. | F12 — выход")
+        if self.advisor_panel is not None:
+            print("F7 — панель Durak AI | F8 — пауза/продолжить | F9 — диагностика | F10 — подписи | F12 — выход")
+        else:
+            print("F8 — пауза/продолжить | F9 — диагностика | F10 — подписи | F12 — выход")
         try:
             self.root.mainloop()
         finally:

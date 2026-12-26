@@ -4,7 +4,7 @@ cd /d "%~dp0"
 set PYTHON_CMD=py -3.13
 %PYTHON_CMD% --version >nul 2>nul
 if errorlevel 1 set PYTHON_CMD=python
-%PYTHON_CMD% -c "import cv2, numpy, PIL" >nul 2>nul
+%PYTHON_CMD% -c "import cv2, numpy, PIL, threadpoolctl" >nul 2>nul
 if errorlevel 1 (
     echo Установка необходимых библиотек...
     %PYTHON_CMD% -m pip install -r requirements.txt
