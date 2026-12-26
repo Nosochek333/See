@@ -727,6 +727,25 @@ class ScreenCardDetector:
                                 part_y:part_y + part_h,
                                 part_x:part_x + part_w,
                             ],
+                            "fragment_kind": "opened_part",
+                        })
+
+                    # Face-card rank letters sit above portrait ink. A narrow
+                    # top strip keeps the corner glyph readable even when its
+                    # lower stroke is connected to the illustration.
+                    prefix_height = max(16, min(glyph_h - 2, int(round(glyph_h * 0.70))))
+                    prefix_area = int(np.count_nonzero(local_mask[:prefix_height, :]))
+                    if 35 <= prefix_area <= 360:
+                        fragments.append({
+                            "color": color_name,
+                            "bbox": (x, y, x + glyph_w, y + prefix_height),
+                            "center": (
+                                x + glyph_w / 2.0,
+                                y + prefix_height / 2.0,
+                            ),
+                            "area": prefix_area,
+                            "crop": frame[y:y + prefix_height, x:x + glyph_w],
+                            "fragment_kind": "top_prefix",
                         })
 
                 if fragments:
@@ -988,7 +1007,7 @@ class ScreenCardDetector:
                                 and suit_component["center"][0] >= width * 0.50
                                 and 30.0 <= distance <= 66.0
                                 and 6.0 <= horizontal_gap <= 24.0
-                                and paper_bridge_ratio >= 0.60
+                                and paper_bridge_ratio >= 0.25
                             )
                             if not right_edge_pair:
                                 edge_pairs_rejected += 1
@@ -1172,6 +1191,12 @@ class ScreenCardDetector:
             # suit can compensate for a slightly occluded rank and vice versa.
             if rank_conf < 0.55 or suit_conf < 0.50:
                 continue
+            if native_widescreen:
+                rank_height = rank_comp["bbox"][3] - rank_comp["bbox"][1]
+                # Tiny horizontal slivers are often the lower tail of a face
+                # illustration, not a complete rank index.
+                if rank_height < 13:
+                    continue
             score = (
                 0.58 * rank_conf
                 + 0.42 * suit_conf
