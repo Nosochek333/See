@@ -477,9 +477,12 @@ class ScreenCardDetector:
         best_suit, best_confidence, best_angle = "?", 0.0, 0
         for angle in (0, 90, 180, 270):
             rotated = np.rot90(crop, angle // 90).copy()
-            suit, confidence = self.recognizer.templates.classify_suit(
-                rotated, allowed=allowed_suits
-            )
+            # Colour has already constrained the plausible suit family.
+            # Compare all templates here so the HOG margin is calibrated in
+            # the same way as the standalone suit recognizer.
+            suit, confidence = self.recognizer.templates.classify_suit(rotated)
+            if allowed_suits is not None and suit not in allowed_suits:
+                continue
             if confidence > best_confidence:
                 best_suit = suit
                 best_confidence = float(confidence)
