@@ -346,6 +346,158 @@ class ScreenCardDetector:
         x1, y1, x2, y2 = bbox
         return ((x1, y1), (x2, y1), (x2, y2), (x1, y2))
 
+    def _detect_trump_suit(
+        self, frame: np.ndarray
+    ) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+        """Read the exposed trump suit beside the blue deck back at screen-left.
+
+        The game keeps the trump card partially exposed under the deck. Its
+        suit glyph is the part that remains visible to the right of the blue
+        card back. We only report a trump when that deck marker is actually
+        present; an ordinary played card elsewhere on the table is not a
+        reliable indication of the trump suit.
+        """
+        height, width = frame.shape[:2]
+        diag: dict[str, Any] = {
+            "detected": False,
+            "suit": None,
+            "confidence": 0.0,
+            "status": "deck_back_not_found",
+            "deck_back_bbox": None,
+            "symbol_bbox": None,
+            "rotation_degrees": None,
+        }
+        if height < 80 or width < 80:
+            diag["status"] = "frame_too_small"
+            return diag, {}
+
+        # The deck is anchored against the left edge in this game. Restricting
+        # the search to this narrow strip avoids mistaking blue cards in the
+        # opponent's hand or other UI elements for the deck.
+        search_width = min(width, max(64, int(round(width * 0.08))))
+        hsv = cv2.cvtColor(frame[:, :search_width], cv2.COLOR_BGR2HSV)
+        blue = (
+            (hsv[:, :, 0] >= 88)
+            & (hsv[:, :, 0] <= 132)
+            & (hsv[:, :, 1] >= 55)
+            & (hsv[:, :, 2] >= 45)
+        ).astype(np.uint8) * 255
+        close_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 9))
+        blue = cv2.morphologyEx(blue, cv2.MORPH_CLOSE, close_kernel, iterations=2)
+        blue = cv2.dilate(
+            blue, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)), iterations=1
+        )
+
+        count, _labels, stats, _centers = cv2.connectedComponentsWithStats(blue, 8)
+        scale = max(1.0, min(width / 1280.0, height / 720.0))
+        min_height = max(24, int(round(30 * scale)))
+        min_width = max(10, int(round(12 * scale)))
+        candidates: list[tuple[float, tuple[int, int, int, int]]] = []
+        for label_index in range(1, count):
+            x, y, box_width, box_height, area = map(int, stats[label_index])
+            # The blue deck stack touches the screen's left border. Avoid
+            # arbitrary isolated blue controls elsewhere in the left panel.
+            if x > max(4, int(round(width * 0.01))):
+                continue
+            if box_width < min_width or box_height < min_height:
+                continue
+            aspect = box_height / max(1.0, float(box_width))
+            if not (1.15 <= aspect <= 5.5):
+                continue
+            if area < max(80, int(box_width * box_height * 0.08)):
+                continue
+            score = float(area) * min(2.5, aspect)
+            candidates.append((score, (x, y, x + box_width, y + box_height)))
+
+        if not candidates:
+            return diag, {"trump_deck_search": blue}
+
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        deck_bbox = candidates[0][1]
+        x1, y1, x2, y2 = deck_bbox
+        deck_width = x2 - x1
+        deck_height = y2 - y1
+
+        # The exposed face is a narrow white sliver immediately to the right
+        # of the back. The lower part of that sliver contains the suit glyph.
+        symbol_x1 = min(width, x2 + max(1, int(round(deck_width * 0.14))))
+        symbol_x2 = min(width, x2 + max(10, int(round(deck_width * 0.84))))
+        symbol_y1 = min(height, y1 + int(round(deck_height * 0.55)))
+        symbol_y2 = min(height, y1 + int(round(deck_height * 0.90)))
+        if symbol_x2 <= symbol_x1 or symbol_y2 <= symbol_y1:
+            diag.update({
+                "status": "exposed_trump_crop_out_of_bounds",
+                "deck_back_bbox": list(deck_bbox),
+            })
+            return diag, {"trump_deck_search": blue}
+
+        crop = frame[symbol_y1:symbol_y2, symbol_x1:symbol_x2]
+        crop_hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        white_paper = (
+            (crop_hsv[:, :, 2] >= 145)
+            & (crop_hsv[:, :, 1] <= 145)
+        )
+        red_ink = (
+            ((crop_hsv[:, :, 0] <= 12) | (crop_hsv[:, :, 0] >= 168))
+            & (crop_hsv[:, :, 1] >= 55)
+            & (crop_hsv[:, :, 2] >= 45)
+        )
+        black_ink = (
+            (crop_hsv[:, :, 2] <= 145)
+            & (crop_hsv[:, :, 1] <= 155)
+        )
+        white_ratio = float(white_paper.mean()) if white_paper.size else 0.0
+        red_ratio = float(red_ink.mean()) if red_ink.size else 0.0
+        black_ratio = float(black_ink.mean()) if black_ink.size else 0.0
+        diag.update({
+            "deck_back_bbox": list(deck_bbox),
+            "symbol_bbox": [symbol_x1, symbol_y1, symbol_x2, symbol_y2],
+            "white_surface_ratio": round(white_ratio, 4),
+            "red_ink_ratio": round(red_ratio, 4),
+            "black_ink_ratio": round(black_ratio, 4),
+        })
+
+        # A visible white face and a printed ink symbol are both required.
+        # This prevents the blue deck pattern or green felt from being treated
+        # as a trump card.
+        if white_ratio < 0.16 or max(red_ratio, black_ratio) < 0.025:
+            diag["status"] = "exposed_trump_face_not_clear"
+            return diag, {
+                "trump_deck_search": blue,
+                "trump_suit_crop": crop.copy(),
+            }
+
+        if red_ratio > black_ratio * 1.15:
+            allowed_suits = {"H", "D"}
+        elif black_ratio > red_ratio * 1.15:
+            allowed_suits = {"S", "C"}
+        else:
+            allowed_suits = None
+
+        best_suit, best_confidence, best_angle = "?", 0.0, 0
+        for angle in (0, 90, 180, 270):
+            rotated = np.rot90(crop, angle // 90).copy()
+            suit, confidence = self.recognizer.templates.classify_suit(
+                rotated, allowed=allowed_suits
+            )
+            if confidence > best_confidence:
+                best_suit = suit
+                best_confidence = float(confidence)
+                best_angle = angle
+
+        diag["suit"] = best_suit if best_suit != "?" else None
+        diag["confidence"] = round(best_confidence, 4)
+        diag["rotation_degrees"] = best_angle
+        if best_suit != "?" and best_confidence >= 0.58:
+            diag["detected"] = True
+            diag["status"] = "detected"
+        else:
+            diag["status"] = "low_suit_confidence"
+        return diag, {
+            "trump_deck_search": blue,
+            "trump_suit_crop": crop.copy(),
+        }
+
     def _detect_fan_indices(
         self,
         frame: np.ndarray,
@@ -1211,6 +1363,10 @@ class ScreenCardDetector:
                 results.append(detection)
             diagnostics["recognized"].append(report)
         full_cards_finished = time.perf_counter()
+
+        trump_diagnostics, trump_debug = self._detect_trump_suit(frame)
+        diagnostics["trump"] = trump_diagnostics
+        debug_masks.update(trump_debug)
 
         fan_results, fan_diagnostics, fan_debug = self._detect_fan_indices(
             frame, green_bounds_full, [], executor=executor

@@ -45,6 +45,28 @@ class VisionTests(unittest.TestCase):
         self.assertAlmostEqual(width / height, 0.69, delta=0.01)
         self.assertGreater(abs(float(along[1] / max(1.0, along[0]))), 0.30)
 
+    def test_detects_trump_suit_from_exposed_card_next_to_deck(self):
+        image_path = Path(__file__).resolve().parents[1] / "screen" / "photo_2026-12-26_19-49-24.jpg"
+        frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+        self.assertIsNotNone(frame)
+        detector = ScreenCardDetector(CardRecognizer(self.bank), VisionConfig())
+        trump, debug = detector._detect_trump_suit(frame)
+        print("DETECTED_TRUMP_REFERENCE", trump)
+        self.assertTrue(trump["detected"], msg=f"trump={trump}")
+        self.assertEqual(trump["suit"], "C", msg=f"trump={trump}")
+        self.assertGreaterEqual(trump["confidence"], 0.58)
+        self.assertIn("trump_suit_crop", debug)
+
+    def test_does_not_guess_trump_from_a_played_card_when_deck_is_not_visible(self):
+        image_path = Path(__file__).resolve().parents[1] / "screen" / "2.jpg"
+        frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+        self.assertIsNotNone(frame)
+        detector = ScreenCardDetector(CardRecognizer(self.bank), VisionConfig())
+        trump, _debug = detector._detect_trump_suit(frame)
+        print("SCREEN_2_TRUMP_STATUS", trump)
+        self.assertFalse(trump["detected"], msg=f"must not infer trump from a played card: {trump}")
+        self.assertIsNone(trump["suit"])
+
     def test_uploaded_photo_reports_candidate_trump_suit_crops(self):
         image_path = Path(__file__).resolve().parents[1] / "screen" / "photo_2026-12-26_19-49-24.jpg"
         self.assertTrue(image_path.is_file(), "trump reference screenshot is missing")

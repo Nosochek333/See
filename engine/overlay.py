@@ -222,6 +222,28 @@ class OverlayApp:
                 self._last_error = self.latest.error
             return
         self._last_error = ""
+        trump = (self.latest.diagnostics or {}).get("trump", {})
+        if trump.get("detected") and trump.get("suit"):
+            suit_name = self.language.suits.get(trump["suit"], trump["suit"]).upper()
+            symbol_box = trump.get("symbol_bbox") or [8, 8, 28, 28]
+            tx1, ty1, tx2, ty2 = [int(value) for value in symbol_box]
+            text_id = self.canvas.create_text(
+                max(4, tx1),
+                max(18, ty1 - 9),
+                text=f"КОЗЫРЬ: {suit_name}",
+                anchor="sw",
+                fill="#ffffff",
+                font=("Segoe UI", 10, "bold"),
+            )
+            label_box = self.canvas.bbox(text_id)
+            if label_box:
+                self.canvas.create_rectangle(
+                    label_box[0] - 4, label_box[1] - 2,
+                    label_box[2] + 4, label_box[3] + 2,
+                    fill="#14251b", outline="#e6c84f", width=1,
+                )
+                self.canvas.tag_raise(text_id)
+
         detections = self.latest.detections
         for detection in detections:
             quad = list(detection.quad)

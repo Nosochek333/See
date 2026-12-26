@@ -552,6 +552,21 @@ class CaptureWorker(threading.Thread):
                 pipeline.get("recognition_workers", "-"),
             )
 
+        trump = diag.get("trump", {})
+        if trump.get("detected"):
+            logger.info(
+                "КОЗЫРЬ: %s; уверенность=%.1f%%; угол символа=%s°; область=%s",
+                trump.get("suit"),
+                float(trump.get("confidence", 0.0)) * 100.0,
+                trump.get("rotation_degrees"),
+                trump.get("symbol_bbox"),
+            )
+        elif trump:
+            logger.info(
+                "КОЗЫРЬ не определён: %s",
+                trump.get("status", "unknown"),
+            )
+
         fan = diag.get("fan_index", {})
         if fan:
             logger.info(
