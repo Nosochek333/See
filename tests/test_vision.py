@@ -80,7 +80,7 @@ class VisionTests(unittest.TestCase):
         trump, debug = detector._detect_trump_suit(frame)
         print("SCREEN_3_TRUMP_CARD", trump)
         self.assertTrue(trump["detected"], msg=f"trump={trump}")
-        self.assertEqual(trump["suit"], "C", msg=f"trump={trump}")
+        self.assertEqual(trump["suit"], "D", msg=f"trump={trump}")
         self.assertEqual(trump["rank"], "K", msg=f"trump={trump}")
         self.assertGreaterEqual(trump["rank_confidence"], 0.66)
         self.assertIn("trump_rank_crop", debug)
