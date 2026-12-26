@@ -752,22 +752,34 @@ class ScreenCardDetector:
                             "fragment_kind": "opened_part",
                         })
 
-                    # Face-card rank letters sit above portrait ink. A narrow
-                    # top strip keeps the corner glyph readable even when its
-                    # lower stroke is connected to the illustration.
-                    prefix_height = max(16, min(glyph_h - 2, int(round(glyph_h * 0.70))))
-                    prefix_area = int(np.count_nonzero(local_mask[:prefix_height, :]))
-                    if 35 <= prefix_area <= 360:
+                    # Face-card rank letters sit in the TOP-LEFT of the
+                    # corner index. Cropping that quadrant avoids portrait ink
+                    # to the right/below, which otherwise inflates the mask
+                    # area and makes Q look like a different rank.
+                    prefix_width = max(
+                        16, min(glyph_w - 2, int(round(glyph_w * 0.72)))
+                    )
+                    prefix_height = max(
+                        16, min(glyph_h - 2, int(round(glyph_h * 0.62)))
+                    )
+                    prefix_mask = local_mask[:prefix_height, :prefix_width]
+                    prefix_area = int(np.count_nonzero(prefix_mask))
+                    if 35 <= prefix_area <= 480:
                         fragments.append({
                             "color": color_name,
-                            "bbox": (x, y, x + glyph_w, y + prefix_height),
+                            "bbox": (
+                                x, y, x + prefix_width, y + prefix_height
+                            ),
                             "center": (
-                                x + glyph_w / 2.0,
+                                x + prefix_width / 2.0,
                                 y + prefix_height / 2.0,
                             ),
                             "area": prefix_area,
-                            "crop": frame[y:y + prefix_height, x:x + glyph_w],
-                            "fragment_kind": "top_prefix",
+                            "crop": frame[
+                                y:y + prefix_height,
+                                x:x + prefix_width,
+                            ],
+                            "fragment_kind": "top_left_prefix",
                         })
 
                 if fragments:
