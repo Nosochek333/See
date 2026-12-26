@@ -1,27 +1,23 @@
 from __future__ import annotations
 
 import configparser
-import os
 from dataclasses import dataclass
 from pathlib import Path
 
 
-def _default_recognition_workers() -> int:
-    # Use all logical processors for independent recognition jobs.
-    # Cap the pool at 16 to avoid excessive context switching on larger CPUs.
-    logical = os.cpu_count() or 8
-    return max(1, min(16, logical))
-
-
 @dataclass(frozen=True)
 class VisionConfig:
-    # Capture cadence; capture and recognition now run on separate threads.
+    # Screen capture cadence; recognition runs through a bounded three-stage pipeline.
     capture_interval_ms: int = 16
     processing_width: int = 1100
     min_card_area: int = 1800
     max_candidates: int = 32
     min_confidence: float = 0.60
-    recognition_workers: int = _default_recognition_workers()
+    # Worker groups run prepare -> geometry -> recognition concurrently.
+    pipeline_workers_per_stage: int = 2
+    pipeline_queue_size: int = 2
+    # Shared pool for parallel contour extraction and OCR feature jobs.
+    recognition_workers: int = 4
     show_confidence: bool = True
     show_boxes: bool = True
     debug_directory: str = "debug"
@@ -59,9 +55,11 @@ def load_config(path: Path) -> VisionConfig:
         min_card_area=get_int(screen, "min_card_area", 1800, 150, 100000),
         max_candidates=get_int(screen, "max_candidates", 32, 1, 100),
         min_confidence=get_float(screen, "min_confidence", 0.60, 0.05, 0.95),
-        recognition_workers=get_int(
-            screen, "recognition_workers", _default_recognition_workers(), 1, 16
+        pipeline_workers_per_stage=get_int(
+            screen, "pipeline_workers_per_stage", 2, 1, 4
         ),
+        pipeline_queue_size=get_int(screen, "pipeline_queue_size", 2, 1, 4),
+        recognition_workers=get_int(screen, "recognition_workers", 4, 1, 8),
         show_confidence=get_bool(overlay, "show_confidence", True),
         show_boxes=get_bool(overlay, "show_boxes", True),
         debug_directory=str(overlay.get("debug_directory", "debug")),

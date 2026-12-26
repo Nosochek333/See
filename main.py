@@ -43,7 +43,7 @@ def main() -> int:
     logger.info("Постоянный журнал: %s", log_path)
 
     # Avoid nested BLAS/OpenMP thread pools. Parallelism is controlled by
-    # the six application recognition workers instead.
+    # three bounded stage groups and one shared compute pool.
     for variable in (
         "OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS",
         "BLIS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
@@ -83,7 +83,16 @@ def main() -> int:
     logger.info("Pillow доступен как резервный захват: %s", ImageGrab.__name__)
     language = choose_language(version=version)
     config = load_config(ROOT / "config.ini")
-    logger.info("Настройки: интервал захвата=%d мс; ширина анализа=%d; минимальная площадь=%d; максимум кандидатов=%d; порог уверенности=%.2f; потоков распознавания=%d", config.capture_interval_ms, config.processing_width, config.min_card_area, config.max_candidates, config.min_confidence, config.recognition_workers)
+    logger.info(
+        "Настройки: захват=%d мс; ширина анализа=%d; порог=%.2f; "
+        "потоков на этап=%d; очередь=%d; пул OCR/контуров=%d",
+        config.capture_interval_ms,
+        config.processing_width,
+        config.min_confidence,
+        config.pipeline_workers_per_stage,
+        config.pipeline_queue_size,
+        config.recognition_workers,
+    )
 
     print("\nПодготовка локальных шаблонов рангов и мастей...")
     try:

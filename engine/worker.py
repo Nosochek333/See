@@ -541,14 +541,13 @@ class CaptureWorker(threading.Thread):
             logger.info(
                 "Конвейер: prepare/geometry/recognition=%s/%s/%s мс; "
                 "очереди=%s; отброшено кадров=%s; задержка=%.1f мс; "
-                "рабочие группы=%s×%s + OCR=%s",
+                "потоков на этап=%s; пул OCR/контуров=%s",
                 stages.get("prepare", "-"),
                 stages.get("geometry", "-"),
                 stages.get("recognition", "-"),
                 queues or "-",
                 drops or "-",
                 float(pipeline.get("pipeline_latency_ms", 0.0)),
-                pipeline.get("workers_per_stage", "-"),
                 pipeline.get("workers_per_stage", "-"),
                 pipeline.get("recognition_workers", "-"),
             )
