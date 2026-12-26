@@ -899,10 +899,18 @@ class ScreenCardDetector:
                             np.degrees(np.arctan2(dy, dx))
                         )
                         horizontal_gap = float(suit_box[0] - rank_box[2])
+                        # The outermost card can expose a longer white index
+                        # strip because its left edge is covered by the fan.
+                        # Keep the wider allowance local to the far-right
+                        # pair; normal cards retain the original 34px limit.
+                        far_right_pair = (
+                            rx >= width * 0.50 and sx >= width * 0.50
+                        )
+                        maximum_horizontal_gap = 46.0 if far_right_pair else 34.0
                         if (
                             28.0 <= distance <= 80.0
                             and abs(horizontal_angle) <= 42.0
-                            and -12.0 <= horizontal_gap <= 34.0
+                            and -12.0 <= horizontal_gap <= maximum_horizontal_gap
                         ):
                             layouts.append({
                                 "layout": "horizontal",
@@ -1012,7 +1020,7 @@ class ScreenCardDetector:
                                 rank_component["center"][0] >= width * 0.50
                                 and suit_component["center"][0] >= width * 0.50
                                 and 30.0 <= distance <= 66.0
-                                and 6.0 <= horizontal_gap <= 24.0
+                                and 6.0 <= horizontal_gap <= 46.0
                                 and paper_bridge_ratio >= 0.25
                             )
                             if not right_edge_pair:
@@ -1029,6 +1037,12 @@ class ScreenCardDetector:
                     )
                     geometric_by_rank.setdefault(rank_index, []).append({
                         "rank_index": rank_index,
+                        "far_right_pair": bool(
+                            rx >= width * 0.50 and sx >= width * 0.50
+                            and 30.0 <= distance <= 66.0
+                            and 6.0 <= horizontal_gap <= 46.0
+                            and paper_bridge_ratio >= 0.25
+                        ),
                         "suit_index": suit_index,
                         "distance": distance,
                         "angle_degrees": angle_degrees,
@@ -1209,7 +1223,8 @@ class ScreenCardDetector:
                 - abs(pair["deskew_angle_degrees"]) * 0.0012
                 - abs(pair["distance"] - 58.0) * 0.00045
             )
-            if score < 0.68:
+            minimum_pair_score = 0.64 if pair.get("far_right_pair") else 0.68
+            if score < minimum_pair_score:
                 continue
             pair_options.append({
                 "rank_comp": {**rank_comp, "id": pair["rank_index"] + 1},
