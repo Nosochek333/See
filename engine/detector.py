@@ -760,6 +760,12 @@ class ScreenCardDetector:
             card_quad = self._fan_card_quad(
                 rank_box, suit_box, float(option["deskew_angle_degrees"])
             )
+            # A clipped/partly hidden card may extend beyond the desktop edge.
+            # Keep its reconstructed polygon inside the captured image.
+            card_quad[:, 0] = np.clip(card_quad[:, 0], 0, width - 1)
+            card_quad[:, 1] = np.clip(card_quad[:, 1], 0, height - 1)
+            index_quad[:, 0] = np.clip(index_quad[:, 0], 0, width - 1)
+            index_quad[:, 1] = np.clip(index_quad[:, 1], 0, height - 1)
             card_bbox = self._quad_bbox(card_quad)
             index_bbox = self._quad_bbox(index_quad)
             card_quad_tuple = tuple((int(round(x)), int(round(y))) for x, y in card_quad)
