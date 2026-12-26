@@ -72,7 +72,7 @@ def main() -> int:
     )
     logger.info("Pillow ImageGrab доступен как резервный захват: %s", ImageGrab.__name__)
     cv2.setUseOptimized(True)
-    cv2.setNumThreads(max(1, min(3, os.cpu_count() or 2)))
+    cv2.setNumThreads(1)
 
     language = choose_language(version=version)
     config = load_config(ROOT / "config.ini")
