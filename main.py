@@ -42,10 +42,19 @@ def main() -> int:
     logger.info("Запуск программы; версия=%s; папка=%s", version, ROOT)
     logger.info("Постоянный журнал: %s", log_path)
 
+    # Avoid nested BLAS/OpenMP thread pools. Parallelism is controlled by
+    # the six application recognition workers instead.
+    for variable in (
+        "OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS",
+        "BLIS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
+    ):
+        os.environ[variable] = "1"
+
     try:
         import cv2
         import numpy
         from PIL import ImageGrab
+        from threadpoolctl import threadpool_info, threadpool_limits
     except Exception:
         logger.exception("Не удалось загрузить библиотеки компьютерного зрения")
         print("Не удалось загрузить библиотеки компьютерного зрения.")
@@ -64,11 +73,17 @@ def main() -> int:
     from engine.worker import CaptureWorker
 
     enable_dpi_awareness()
+    cv2.setNumThreads(1)
+    blas_controller = threadpool_limits(limits=1)
     logger.info("Версии библиотек: Python=%s OpenCV=%s NumPy=%s", sys.version.split()[0], cv2.__version__, numpy.__version__)
-    logger.info("Модуль захвата экрана загружен: %s", ImageGrab.__name__)
+    logger.info("OpenCV использует %d внутренний поток; распознавание вынесено в отдельный пул CPU-потоков", cv2.getNumThreads())
+    logger.info("Пулы BLAS/OpenMP ограничены одним потоком: %s", threadpool_info())
+    from engine.screen_capture import initialize_screen_capture, shutdown_screen_capture
+    logger.info("Захват экрана: %s", initialize_screen_capture())
+    logger.info("Pillow доступен как резервный захват: %s", ImageGrab.__name__)
     language = choose_language(version=version)
     config = load_config(ROOT / "config.ini")
-    logger.info("Настройки: интервал=%d мс; ширина анализа=%d; минимальная площадь=%d; максимум кандидатов=%d; порог уверенности=%.2f", config.capture_interval_ms, config.processing_width, config.min_card_area, config.max_candidates, config.min_confidence)
+    logger.info("Настройки: интервал захвата=%d мс; ширина анализа=%d; минимальная площадь=%d; максимум кандидатов=%d; порог уверенности=%.2f; потоков распознавания=%d", config.capture_interval_ms, config.processing_width, config.min_card_area, config.max_candidates, config.min_confidence, config.recognition_workers)
 
     print("\nПодготовка локальных шаблонов рангов и мастей...")
     try:
@@ -103,6 +118,7 @@ def main() -> int:
         print("Программа рассчитана на Windows 10/11 с поддержкой Tkinter.")
         input("Нажмите Enter для выхода...")
         return 3
+    shutdown_screen_capture()
     logger.info("Работа программы завершена")
     return 0
 
