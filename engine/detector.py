@@ -663,7 +663,9 @@ class ScreenCardDetector:
         # The exposed-edge filter is calibrated for native desktop captures.
         # Small synthetic/test frames do not preserve enough pixels around the
         # rotated card borders to make this test meaningful.
-        edge_validation_enabled = width >= 1600 and height >= 1000
+        edge_validation_enabled = (
+            width >= 1200 and height >= 700 and (width / max(1, height)) >= 1.55
+        )
 
         def patch_ratio(mask: np.ndarray, point: tuple[float, float], radius: int = 4) -> float:
             px = int(round(point[0] - left))
