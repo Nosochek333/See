@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from concurrent.futures import Executor
 from dataclasses import dataclass
 from typing import Any
 
@@ -212,6 +213,7 @@ class ScreenCardDetector:
         frame: np.ndarray,
         table_bounds: list[int] | None,
         existing: list[CardDetection],
+        executor: Executor | None = None,
     ) -> tuple[list[CardDetection], dict[str, Any], dict[str, np.ndarray]]:
         """Read exposed rank/suit pairs in a hand fan, even if card borders overlap.
 
@@ -280,65 +282,68 @@ class ScreenCardDetector:
         }
 
         component_overlay = roi_frame.copy()
-        components: list[dict[str, Any]] = []
-        component_counter = 0
+        raw_components: list[dict[str, Any]] = []
         roi_h, roi_w = roi_frame.shape[:2]
 
         for color_name, mask in color_masks.items():
-            count, labels, stats, _centers = cv2.connectedComponentsWithStats(mask, 8)
+            count, _labels, stats, _centers = cv2.connectedComponentsWithStats(mask, 8)
             allowed = {"H", "D"} if color_name == "red" else {"S", "C"}
             for label_index in range(1, count):
                 x_local, y_local, glyph_w, glyph_h, area = map(int, stats[label_index])
                 if not (42 <= area <= 2500 and 5 <= glyph_w <= 88 and 9 <= glyph_h <= 82):
                     continue
-                if x_local <= 0 or y_local <= 0 or x_local + glyph_w >= roi_w or y_local + glyph_h >= roi_h:
+                if (
+                    x_local <= 0 or y_local <= 0
+                    or x_local + glyph_w >= roi_w
+                    or y_local + glyph_h >= roi_h
+                ):
                     continue
-
                 x, y = x_local + left, y_local + top
-                cx = x + glyph_w / 2.0
-                cy = y + glyph_h / 2.0
                 crop = frame[y:y + glyph_h, x:x + glyph_w]
                 if crop.size == 0:
                     continue
-
-                # One inexpensive upright classification per component. Rotation
-                # is deferred until a rank/suit pair passes spatial checks.
-                rank, rank_conf = self._classify_fan_glyph(crop, kind="rank")
-                suit, suit_conf = self._classify_fan_glyph(
-                    crop, kind="suit", allowed_suits=allowed
-                )
-                component_counter += 1
-                comp = {
-                    "id": component_counter,
+                raw_components.append({
+                    "id": len(raw_components) + 1,
                     "color": color_name,
                     "allowed_suits": allowed,
                     "bbox": (x, y, x + glyph_w, y + glyph_h),
-                    "center": (cx, cy),
-                    "rank": rank,
-                    "rank_confidence": rank_conf,
-                    "suit": suit,
-                    "suit_confidence": suit_conf,
+                    "center": (x + glyph_w / 2.0, y + glyph_h / 2.0),
                     "crop": crop,
-                }
-                components.append(comp)
-                draw_color = (0, 0, 255) if color_name == "red" else (255, 180, 0)
-                cv2.rectangle(
-                    component_overlay,
-                    (x_local, y_local),
-                    (x_local + glyph_w, y_local + glyph_h),
-                    draw_color,
-                    1,
-                )
-                cv2.putText(
-                    component_overlay,
-                    f"{component_counter}:{rank}/{suit}",
-                    (x_local, max(14, y_local - 3)),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.32,
-                    draw_color,
-                    1,
-                    cv2.LINE_AA,
-                )
+                    "local_bbox": (x_local, y_local, x_local + glyph_w, y_local + glyph_h),
+                })
+
+        def classify_component(raw: dict[str, Any]) -> dict[str, Any]:
+            rank, rank_conf = self._classify_fan_glyph(raw["crop"], kind="rank")
+            suit, suit_conf = self._classify_fan_glyph(
+                raw["crop"], kind="suit", allowed_suits=raw["allowed_suits"]
+            )
+            return {
+                **raw,
+                "rank": rank,
+                "rank_confidence": float(rank_conf),
+                "suit": suit,
+                "suit_confidence": float(suit_conf),
+            }
+
+        if executor is not None and len(raw_components) > 1:
+            components = list(executor.map(classify_component, raw_components))
+        else:
+            components = [classify_component(raw) for raw in raw_components]
+
+        for comp in components:
+            x1, y1, x2, y2 = comp["local_bbox"]
+            draw_color = (0, 0, 255) if comp["color"] == "red" else (255, 180, 0)
+            cv2.rectangle(component_overlay, (x1, y1), (x2, y2), draw_color, 1)
+            cv2.putText(
+                component_overlay,
+                f"{comp['id']}:{comp['rank']}/{comp['suit']}",
+                (x1, max(14, y1 - 3)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.32,
+                draw_color,
+                1,
+                cv2.LINE_AA,
+            )
 
         # Build pair candidates before any rotation. This cuts the expensive
         # template work from dozens of six-angle searches to one deskew per
@@ -552,7 +557,13 @@ class ScreenCardDetector:
         return fan_detections, fan_diag, debug_masks
 
 
-    def analyze(self, frame: np.ndarray, *, include_fan: bool = True) -> tuple[list[CardDetection], dict[str, Any], dict[str, np.ndarray]]:
+    def analyze(
+        self,
+        frame: np.ndarray,
+        *,
+        include_fan: bool = True,
+        executor: Executor | None = None,
+    ) -> tuple[list[CardDetection], dict[str, Any], dict[str, np.ndarray]]:
         """Return detections, machine-readable diagnostics, and masks for F9 reports."""
         if frame is None or frame.size == 0:
             return [], {"error": "empty_frame", "frame_shape": None, "masks": {}, "candidates": []}, {}
@@ -780,7 +791,7 @@ class ScreenCardDetector:
 
         if include_fan:
             fan_results, fan_diagnostics, fan_debug = self._detect_fan_indices(
-                frame, green_bounds_full, []
+                frame, green_bounds_full, [], executor=executor
             )
         else:
             fan_results = []
@@ -889,12 +900,14 @@ class ScreenCardDetector:
         return results, diagnostics, debug_masks
 
     def analyze_hand(
-        self, frame: np.ndarray
+        self, frame: np.ndarray, *, executor: Executor | None = None
     ) -> tuple[list[CardDetection], dict[str, Any], dict[str, np.ndarray]]:
         """Fast hand-only path; does not run the expensive full-card contour scan."""
         if frame is None or frame.size == 0:
             return [], {"error": "empty_frame", "fan_index": {}}, {}
-        detections, fan_diag, debug_masks = self._detect_fan_indices(frame, None, [])
+        detections, fan_diag, debug_masks = self._detect_fan_indices(
+            frame, None, [], executor=executor
+        )
         candidates = []
         for item in fan_diag.get("candidates", []):
             quad = self._axis_aligned_quad(tuple(item["bbox"]))
