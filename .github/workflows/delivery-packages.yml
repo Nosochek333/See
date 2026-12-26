@@ -1,6 +1,9 @@
 name: delivery-packages
 
 on:
+  pull_request:
+    branches:
+      - deliver-v0.3.6-vision-only
   push:
     branches:
       - deliver-v0.3.6-vision-only
@@ -30,7 +33,7 @@ jobs:
       - name: Upload ZIP artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Card-Screen-Vision-${{ github.ref_name }}
+          name: Card-Screen-Vision-Delivery
           path: dist/*.zip
           if-no-files-found: error
           retention-days: 7
