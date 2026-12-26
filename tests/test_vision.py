@@ -8,7 +8,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from engine.card_recognizer import CardRecognizer, warp_card
 from engine.config import VisionConfig
-from engine.detector import ScreenCardDetector
+from engine.detector import CandidateAnalysis, CardDetection, PreparedAnalysis, ScreenCardDetector
 from engine.template_bank import GlyphTemplateBank, RANK_CLASSES, SUIT_GLYPHS
 
 
@@ -294,6 +294,80 @@ class VisionTests(unittest.TestCase):
             serial_diag["candidates_before_dedup"],
         )
         self.assertEqual(parallel_diag["detections"], serial_diag["detections"])
+
+    def test_overlapping_reconstructed_fan_quads_do_not_suppress_neighbours(self):
+        frame = np.zeros((220, 240, 3), dtype=np.uint8)
+        first_quad = ((10, 10), (180, 10), (180, 200), (10, 200))
+        second_quad = ((60, 10), (230, 10), (230, 200), (60, 200))
+        first = CardDetection(
+            rank="6", suit="D", confidence=0.86,
+            rank_confidence=0.88, suit_confidence=0.84,
+            quad=first_quad, bbox=(10, 10, 180, 200), anchor=(45.0, 42.0),
+        )
+        second = CardDetection(
+            rank="9", suit="S", confidence=0.82,
+            rank_confidence=0.85, suit_confidence=0.79,
+            quad=second_quad, bbox=(60, 10, 230, 200), anchor=(190.0, 42.0),
+        )
+        reports = [
+            {
+                "rank": item.rank,
+                "suit": item.suit,
+                "bbox": list(item.bbox),
+                "card_quad": [list(point) for point in item.quad],
+                "rank_bbox": [0, 0, 10, 20],
+                "suit_bbox": [20, 0, 30, 20],
+                "confidence": item.confidence,
+                "rank_confidence": item.rank_confidence,
+                "suit_confidence": item.suit_confidence,
+                "angle_degrees": 0.0,
+            }
+            for item in (first, second)
+        ]
+        fan_diag = {
+            "enabled": True,
+            "components": 4,
+            "pair_candidates": 2,
+            "selected_pairs": 2,
+            "accepted": 2,
+            "rejected": 0,
+            "candidates": reports,
+        }
+
+        detector = ScreenCardDetector.__new__(ScreenCardDetector)
+        detector.config = VisionConfig()
+        detector._detect_fan_indices = (
+            lambda _frame, _bounds, _existing, executor=None:
+            ([first, second], fan_diag, {"fan_components": np.zeros((220, 240), np.uint8)})
+        )
+        now = 1.0
+        prepared = PreparedAnalysis(
+            frame=frame,
+            scale=1.0,
+            green_bounds_full=[0, 240],
+            min_area=1.0,
+            max_area=100000.0,
+            masks=[],
+            diagnostics={
+                "frame_shape": [220, 240, 3],
+                "working_shape": [220, 240],
+                "masks": {},
+                "candidates": [],
+                "recognized": [],
+                "timings_ms": {},
+            },
+            debug_masks={},
+            analysis_started=now,
+            preprocess_finished=now,
+        )
+        candidate_frame = CandidateAnalysis(
+            prepared=prepared, selected=[], contours_finished=now
+        )
+        found, diagnostics, _masks = detector.recognize_candidates(candidate_frame)
+
+        self.assertEqual({(item.rank, item.suit) for item in found}, {("6", "D"), ("9", "S")})
+        self.assertEqual(diagnostics["fan_index"]["added_to_overlay"], 2)
+        self.assertEqual(diagnostics["fan_index"]["duplicates_suppressed"], 0)
 
     def test_detects_six_overlapped_tilted_cards_from_visible_fan_indices(self):
         """The fan path must work when most of each card outline is covered."""

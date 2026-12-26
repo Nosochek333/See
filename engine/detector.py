@@ -507,12 +507,15 @@ class ScreenCardDetector:
                 baseline_dy = float(suit_box[3] - rank_box[3])
                 angle_degrees = float(np.degrees(np.arctan2(baseline_dy, dx)))
                 center_angle_degrees = float(np.degrees(np.arctan2(dy, dx)))
-                if not (28.0 <= distance <= 126.0 and abs(angle_degrees) <= 40.0):
+                # In the on-screen hand, the rank/suit index occupies a
+                # compact strip. Wider gaps usually connect symbols from
+                # neighbouring cards or from the overlay rather than one card.
+                if not (26.0 <= distance <= 72.0 and abs(angle_degrees) <= 40.0):
                     continue
 
                 sx1, _sy1, _sx2, _sy2 = suit_component["bbox"]
                 horizontal_gap = sx1 - rx2
-                if not (-32.0 <= horizontal_gap <= 72.0):
+                if not (-28.0 <= horizontal_gap <= 48.0):
                     continue
 
                 # Prefer the usual printed index spacing and a modest tilt,
@@ -692,7 +695,7 @@ class ScreenCardDetector:
             score = (
                 0.58 * rank_conf
                 + 0.42 * suit_conf
-                - abs(pair["angle_degrees"]) * 0.0012
+                - abs(pair["deskew_angle_degrees"]) * 0.0012
                 - abs(pair["distance"] - 58.0) * 0.00045
             )
             if score < 0.68:
@@ -1225,7 +1228,10 @@ class ScreenCardDetector:
                 (fan_item.bbox[1] + fan_item.bbox[3]) / 2.0,
             )
             matching: list[tuple[int, float, bool]] = []
-            for existing_index, old in enumerate(merged_results):
+            # Only compare a hand-index detection against full-card detections.
+            # Estimated fan quadrilaterals overlap by design; comparing a new
+            # fan card with an already-added fan card suppresses valid neighbours.
+            for existing_index, old in enumerate(results):
                 polygon = np.asarray(old.quad, dtype=np.float32).reshape((-1, 1, 2))
                 inside_quad = cv2.pointPolygonTest(
                     polygon, (float(center[0]), float(center[1])), False
