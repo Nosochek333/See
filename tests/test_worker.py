@@ -37,6 +37,36 @@ class WorkerTests(unittest.TestCase):
                 worker.join(timeout=1.0)
             self.assertFalse(worker.is_alive())
 
+    def test_capture_continues_while_recognition_is_busy(self):
+        stop_event = threading.Event()
+        output = queue.Queue(maxsize=1)
+        frame_counter = {"value": 0}
+
+        class SlowDetector:
+            def analyze(self, frame):
+                time.sleep(0.12)
+                return [], {"frame_shape": list(frame.shape)}, {}
+
+        def fake_capture():
+            frame_counter["value"] += 1
+            frame = np.full((40, 60, 3), frame_counter["value"] % 255, dtype=np.uint8)
+            return ScreenFrame(frame, 0, 0)
+
+        with patch("engine.worker.capture_screen", side_effect=fake_capture):
+            worker = CaptureWorker(SlowDetector(), 10, output, stop_event)
+            worker.start()
+            try:
+                time.sleep(0.30)
+            finally:
+                stop_event.set()
+                worker.join(timeout=2.0)
+
+        self.assertFalse(worker.is_alive())
+        self.assertGreaterEqual(
+            frame_counter["value"], 8,
+            "capture thread should keep collecting frames while recognition is busy",
+        )
+
     def test_paused_worker_does_not_capture_until_resumed(self):
         stop_event = threading.Event()
         output = queue.Queue(maxsize=1)
