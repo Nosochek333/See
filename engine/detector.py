@@ -655,21 +655,11 @@ class ScreenCardDetector:
 
         component_overlay = frame.copy()
         raw_components: list[dict[str, Any]] = []
-        right_edge_cc_debug: list[dict[str, Any]] = []
         for color_name, mask in color_masks.items():
             count, _labels, stats, _centers = cv2.connectedComponentsWithStats(mask, 8)
             for label_index in range(1, count):
                 x_local, y_local, glyph_w, glyph_h, area = map(int, stats[label_index])
                 x, y = x_local + left, y_local + top
-                edge_debug = None
-                if x + glyph_w >= width * 0.48 and y <= height * 0.84:
-                    edge_debug = {
-                        "color": color_name,
-                        "bbox": [x, y, x + glyph_w, y + glyph_h],
-                        "area": int(area),
-                        "status": "checking",
-                    }
-                    right_edge_cc_debug.append(edge_debug)
                 # Drop components clipped by the ROI boundary: those are usually
                 # browser edges or cut-off symbols rather than a card index.
                 if (
@@ -677,8 +667,6 @@ class ScreenCardDetector:
                     or x_local + glyph_w >= roi_w
                     or y_local + glyph_h >= roi_h
                 ):
-                    if edge_debug is not None:
-                        edge_debug["status"] = "roi_boundary"
                     continue
                 cx, cy = x + glyph_w / 2.0, y + glyph_h / 2.0
                 # Index characters are much smaller than the large suit pips in
@@ -695,13 +683,9 @@ class ScreenCardDetector:
                         55 <= area <= 1450 and 7 <= glyph_w <= 72 and 12 <= glyph_h <= 66
                     )
                 if not valid_component:
-                    if edge_debug is not None:
-                        edge_debug["status"] = "size_filter"
                     continue
                 crop = frame[y:y + glyph_h, x:x + glyph_w]
                 if crop.size == 0:
-                    if edge_debug is not None:
-                        edge_debug["status"] = "empty_crop"
                     continue
 
                 # Face-card artwork can touch the Q/K index and turn it into
@@ -783,12 +767,8 @@ class ScreenCardDetector:
                         })
 
                 if fragments:
-                    if edge_debug is not None:
-                        edge_debug["status"] = f"split_{len(fragments)}"
                     raw_components.extend(fragments)
                 else:
-                    if edge_debug is not None:
-                        edge_debug["status"] = "kept_parent"
                     raw_components.append({
                         "color": color_name,
                         "bbox": (x, y, x + glyph_w, y + glyph_h),
@@ -1463,17 +1443,6 @@ class ScreenCardDetector:
                 for index, item in enumerate(raw_components)
                 if index in pairable_indices
             ],
-            "raw_components_debug": [
-                {
-                    "id": index + 1,
-                    "color": item["color"],
-                    "bbox": list(item["bbox"]),
-                    "area": int(item["area"]),
-                    "fragment_kind": item.get("fragment_kind", "connected_component"),
-                }
-                for index, item in enumerate(raw_components)
-            ],
-            "right_edge_cc_debug": right_edge_cc_debug,
             "hypotheses": [
                 {
                     "rank_component_id": int(item["rank_index"] + 1),

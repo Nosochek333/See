@@ -32,27 +32,6 @@ class VisionTests(unittest.TestCase):
         ]
         actual_hand = sorted(f"{item.rank}{item.suit}" for item in hand)
         trump = diagnostics.get("trump", {})
-        fan = diagnostics.get("fan_index", {})
-        right_edge_components = []
-        for component in fan.get("raw_components_debug", []):
-            x1, y1, x2, y2 = component["bbox"]
-            if x1 < frame.shape[1] * 0.48 or y1 > frame.shape[0] * 0.84:
-                continue
-            crop = frame[y1:y2, x1:x2]
-            allowed = {"H", "D"} if component["color"] == "red" else {"S", "C"}
-            right_edge_components.append({
-                **component,
-                "rank_prediction": self.bank.classify_rank(crop),
-                "suit_prediction": self.bank.classify_suit(crop, allowed),
-            })
-        print("SCREEN_000_REGRESSION", {
-            "hand": actual_hand,
-            "trump": trump,
-            "fan": fan,
-            "right_edge_components": right_edge_components,
-            "right_edge_connected_components": fan.get("right_edge_cc_debug", []),
-        })
-
         self.assertEqual(
             actual_hand,
             ["6C", "7D", "9D", "9H", "9S", "QC"],
