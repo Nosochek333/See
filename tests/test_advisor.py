@@ -162,6 +162,41 @@ class ScreenshotCalibrationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.bank = GlyphTemplateBank()
 
+    def test_calibrates_opponent_counter_glyph_components(self):
+        image_path = Path(__file__).resolve().parents[1] / "screen" / "3.jpg"
+        frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+        self.assertIsNotNone(frame)
+        height, width = frame.shape[:2]
+        x1, x2 = int(width * 0.38), int(width * 0.45)
+        y1, y2 = int(height * 0.25), int(height * 0.33)
+        crop = frame[y1:y2, x1:x2]
+        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        white = ((hsv[:, :, 2] >= 165) & (hsv[:, :, 1] <= 150)).astype("uint8") * 255
+        count, _labels, stats, _centres = cv2.connectedComponentsWithStats(white, 8)
+        candidates = []
+        for index in range(1, count):
+            x, y, w, h, area = map(int, stats[index])
+            if area < 4 or w < 1 or h < 3:
+                continue
+            glyph = crop[max(0, y - 3):min(crop.shape[0], y + h + 3),
+                         max(0, x - 3):min(crop.shape[1], x + w + 3)]
+            glyph = cv2.resize(glyph, None, fx=4.0, fy=4.0, interpolation=cv2.INTER_CUBIC)
+            for angle in (0, 90, 180, 270):
+                view = __import__("numpy").rot90(glyph, angle // 90).copy()
+                rank, confidence = self.bank.classify_rank(view)
+                candidates.append({
+                    "bbox": [x + x1, y + y1, x + w + x1, y + h + y1],
+                    "area": area, "size": [w, h],
+                    "angle": angle, "rank": rank,
+                    "confidence": round(float(confidence), 3),
+                })
+        candidates.sort(key=lambda item: item["confidence"], reverse=True)
+        print("SCREEN_3_COUNTER_COMPONENTS", candidates[:30])
+        for angle in (0, 90, 180, 270):
+            view = __import__("numpy").rot90(crop, angle // 90).copy()
+            rank, confidence = self.bank.classify_rank(view)
+            print("SCREEN_3_COUNTER_WHOLE", angle, rank, round(float(confidence), 3))
+
     def test_reads_opponent_count_from_uploaded_screen_3(self):
         image_path = Path(__file__).resolve().parents[1] / "screen" / "3.jpg"
         frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
