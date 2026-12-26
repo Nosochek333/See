@@ -16,6 +16,34 @@ class VisionTests(unittest.TestCase):
     def setUpClass(cls):
         cls.bank = GlyphTemplateBank()
 
+    def test_pair_assignment_chooses_two_compatible_pairs_over_one_greedy_pair(self):
+        options = [
+            {"rank_comp": {"id": 1}, "suit_comp": {"id": 2}, "score": 0.95},
+            {"rank_comp": {"id": 1}, "suit_comp": {"id": 3}, "score": 0.89},
+            {"rank_comp": {"id": 4}, "suit_comp": {"id": 2}, "score": 0.89},
+        ]
+        selected = ScreenCardDetector._select_non_conflicting_pairs(options)
+        selected_pairs = {
+            (item["rank_comp"]["id"], item["suit_comp"]["id"])
+            for item in selected
+        }
+        self.assertEqual(selected_pairs, {(1, 3), (4, 2)})
+
+    def test_reconstructed_fan_card_quad_has_full_card_aspect_and_tilt(self):
+        rank_bbox = (100, 100, 120, 128)
+        suit_bbox = (150, 110, 172, 136)
+        angle = 28.0
+        quad = ScreenCardDetector._fan_card_quad(rank_bbox, suit_bbox, angle)
+        self.assertEqual(quad.shape, (4, 2))
+        along = quad[1] - quad[0]
+        down = quad[3] - quad[0]
+        width = float(np.linalg.norm(along))
+        height = float(np.linalg.norm(down))
+        self.assertGreater(width, 65.0)
+        self.assertGreater(height, width)
+        self.assertAlmostEqual(width / height, 0.69, delta=0.01)
+        self.assertGreater(abs(float(along[1] / max(1.0, along[0]))), 0.30)
+
     def test_hog_template_bank_has_rank_and_suit_templates(self):
         stats = self.bank.diagnostics()
         self.assertGreater(stats["rank_templates"], 0)

@@ -67,6 +67,98 @@ class WorkerTests(unittest.TestCase):
             "capture thread should keep collecting frames while recognition is busy",
         )
 
+    def test_three_stage_pipeline_runs_concurrently_and_drops_stale_frames(self):
+        stop_event = threading.Event()
+        output = queue.Queue(maxsize=1)
+        frame_counter = {"value": 0}
+        lock = threading.Lock()
+        active = {"prepare": 0, "geometry": 0, "recognition": 0}
+        maximum = {"prepare": 0, "geometry": 0, "recognition": 0}
+
+        class StagedDetector:
+            config = type(
+                "Config",
+                (),
+                {
+                    "pipeline_workers_per_stage": 2,
+                    "pipeline_queue_size": 2,
+                    "recognition_workers": 4,
+                },
+            )()
+
+            def _work(self, name):
+                with lock:
+                    active[name] += 1
+                    maximum[name] = max(maximum[name], active[name])
+                time.sleep(0.025)
+                with lock:
+                    active[name] -= 1
+
+            def prepare_frame(self, frame):
+                self._work("prepare")
+                return frame
+
+            def extract_candidates(self, prepared, executor=None):
+                self._work("geometry")
+                return prepared
+
+            def recognize_candidates(self, candidate_frame, executor=None):
+                self._work("recognition")
+                return [], {
+                    "frame_shape": list(candidate_frame.shape),
+                    "candidates_before_dedup": 0,
+                    "candidates_after_dedup": 0,
+                    "detections": 0,
+                    "masks": {},
+                    "scene_profile": "test",
+                }, {}
+
+        def fake_capture():
+            frame_counter["value"] += 1
+            frame = np.full(
+                (40, 60, 3), frame_counter["value"] % 255, dtype=np.uint8
+            )
+            return ScreenFrame(frame, 0, 0)
+
+        with patch("engine.worker.capture_screen", side_effect=fake_capture):
+            worker = CaptureWorker(StagedDetector(), 5, output, stop_event)
+            self.assertEqual(worker.stage_workers, 2)
+            self.assertEqual(worker.queue_size, 2)
+            self.assertEqual(worker.recognition_workers, 4)
+            worker.start()
+            try:
+                first = output.get(timeout=2.0)
+                self.assertEqual(first.diagnostics["pipeline"]["workers_per_stage"], 2)
+                time.sleep(0.30)
+            finally:
+                stop_event.set()
+                worker.join(timeout=3.0)
+
+        self.assertFalse(worker.is_alive())
+        self.assertGreaterEqual(frame_counter["value"], 15)
+        self.assertTrue(all(maximum[name] >= 1 for name in maximum))
+        self.assertGreaterEqual(maximum["prepare"], 2)
+        self.assertGreaterEqual(maximum["geometry"], 2)
+        self.assertGreaterEqual(maximum["recognition"], 2)
+
+        latest = first
+        try:
+            latest = output.get_nowait()
+        except queue.Empty:
+            pass
+        pipeline = latest.diagnostics["pipeline"]
+        self.assertIn("prepare_fps", pipeline)
+        self.assertIn("geometry_fps", pipeline)
+        self.assertIn("recognition_fps", pipeline)
+        self.assertIn("pipeline_latency_ms", pipeline)
+        self.assertGreater(
+            sum(pipeline["queue_drops"].values()), 0,
+            "a bounded pipeline must discard stale frames when capture outruns processing",
+        )
+        self.assertLessEqual(pipeline["queue_depths"]["capture"], 2)
+        self.assertLessEqual(pipeline["queue_depths"]["prepare"], 2)
+        self.assertLessEqual(pipeline["queue_depths"]["geometry"], 2)
+
     def test_paused_worker_does_not_capture_until_resumed(self):
         stop_event = threading.Event()
         output = queue.Queue(maxsize=1)
