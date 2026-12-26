@@ -10,7 +10,7 @@ DIST = ROOT / "dist"
 
 EXCLUDED_DIRS = {
     ".git", ".github", ".venv", "venv", "__pycache__", ".pytest_cache",
-    ".mypy_cache", "logs", "debug", "dist", "build",
+    ".mypy_cache", "logs", "debug", "dist", "build", "scripts",
 }
 EXCLUDED_SUFFIXES = {".pyc", ".pyo", ".zip"}
 REQUIRED_FILES = (
@@ -64,7 +64,7 @@ def main() -> int:
                 continue
             if path.suffix.lower() in EXCLUDED_SUFFIXES:
                 continue
-            if path.name in {".DS_Store", "Thumbs.db"}:
+            if path.name in {".DS_Store", "Thumbs.db", "DELIVERY_VARIANT.txt"}:
                 continue
             archive.write(path, (Path(prefix) / relative).as_posix())
             included += 1
