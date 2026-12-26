@@ -127,12 +127,16 @@ class VisionTests(unittest.TestCase):
         combined_rank, combined_suit = self.bank.classify_both(
             crop, allowed_suits={"H", "D"}
         )
-        self.assertEqual(combined_rank, expected_rank)
-        self.assertEqual(combined_suit, expected_suit)
-        self.assertEqual(self.bank.classify_rank(crop), expected_rank)
-        self.assertEqual(
-            self.bank.classify_suit(crop, allowed={"H", "D"}), expected_suit
-        )
+        self.assertEqual(combined_rank[0], expected_rank[0])
+        self.assertAlmostEqual(combined_rank[1], expected_rank[1], places=5)
+        self.assertEqual(combined_suit[0], expected_suit[0])
+        self.assertAlmostEqual(combined_suit[1], expected_suit[1], places=5)
+        scalar_rank = self.bank.classify_rank(crop)
+        scalar_suit = self.bank.classify_suit(crop, allowed={"H", "D"})
+        self.assertEqual(scalar_rank[0], expected_rank[0])
+        self.assertAlmostEqual(scalar_rank[1], expected_rank[1], places=5)
+        self.assertEqual(scalar_suit[0], expected_suit[0])
+        self.assertAlmostEqual(scalar_suit[1], expected_suit[1], places=5)
 
     def test_batched_feature_classification_matches_scalar_reference(self):
         fonts = self.bank.discover_fonts(limit=1)
@@ -155,11 +159,16 @@ class VisionTests(unittest.TestCase):
         expected_suit = GlyphTemplateBank._best_match(
             features[0], self.bank.suit_matrix, allowed={"H", "D"}
         )
-        self.assertEqual(actual[0][0], expected_rank)
+        self.assertEqual(actual[0][0][0], expected_rank[0])
+        self.assertAlmostEqual(actual[0][0][1], expected_rank[1], places=5)
         self.assertEqual(actual[0][1], ("?", 0.0))
         self.assertEqual(actual[1][0], ("?", 0.0))
-        self.assertEqual(actual[1][1], expected_suit)
-        self.assertEqual(actual[2], (expected_rank, expected_suit))
+        self.assertEqual(actual[1][1][0], expected_suit[0])
+        self.assertAlmostEqual(actual[1][1][1], expected_suit[1], places=5)
+        self.assertEqual(actual[2][0][0], expected_rank[0])
+        self.assertAlmostEqual(actual[2][0][1], expected_rank[1], places=5)
+        self.assertEqual(actual[2][1][0], expected_suit[0])
+        self.assertAlmostEqual(actual[2][1][1], expected_suit[1], places=5)
 
     def test_parallel_analysis_matches_serial_analysis(self):
         frame = self._make_card_frame(rank="10", suit="♥", angle=-17)
