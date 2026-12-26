@@ -220,6 +220,10 @@ class DurakAdvisorController:
         if self.state is None:
             self.status = "Проверьте карты, козырь и число соперника, затем сформируйте позицию."
             return
+        self._reconcile_live_changes()
+        # The number printed on the UI is the post-action count. Apply it after
+        # reconstructing visible plays, otherwise the same card would be
+        # subtracted once by the rules engine and a second time by the OCR.
         if (
             observation.opponent_count is not None
             and observation.opponent_count_confidence >= 0.52
@@ -227,7 +231,14 @@ class DurakAdvisorController:
             self.state.opponent_count = max(
                 0, min(self.state.deck_size, observation.opponent_count)
             )
-        self._reconcile_live_changes()
+            if not self._manual_deck_count:
+                self.state.deck_count = max(
+                    0,
+                    self.state.deck_size - len(self.state.your_hand)
+                    - self.state.opponent_count - len(self.state.table_cards)
+                    - len(self.state.discard),
+                )
+            self.recalculate()
 
     def initialize(
         self,
