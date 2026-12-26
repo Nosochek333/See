@@ -22,6 +22,30 @@ class CardDetection:
     suit_confidence: float
     quad: tuple[tuple[int, int], ...]
     bbox: tuple[int, int, int, int]
+    # Centre of the exposed rank/suit index; full-card geometry may extend
+    # well below it when the hand is heavily overlapped.
+    anchor: tuple[float, float] | None = None
+
+
+@dataclass(slots=True)
+class PreparedAnalysis:
+    frame: np.ndarray
+    scale: float
+    green_bounds_full: list[int] | None
+    min_area: float
+    max_area: float
+    masks: list[tuple[str, np.ndarray]]
+    diagnostics: dict[str, Any]
+    debug_masks: dict[str, np.ndarray]
+    analysis_started: float
+    preprocess_finished: float
+
+
+@dataclass(slots=True)
+class CandidateAnalysis:
+    prepared: PreparedAnalysis
+    selected: list[dict[str, Any]]
+    contours_finished: float
 
 
 class ScreenCardDetector:
@@ -30,6 +54,88 @@ class ScreenCardDetector:
     def __init__(self, recognizer: CardRecognizer, config: VisionConfig) -> None:
         self.recognizer = recognizer
         self.config = config
+
+    @staticmethod
+    def _select_non_conflicting_pairs(
+        options: list[dict[str, Any]], *, max_states: int = 4096
+    ) -> list[dict[str, Any]]:
+        """Choose a globally compatible set of rank/suit pairs.
+
+        Greedy matching can consume a central glyph with the wrong neighbour
+        and thereby hide two correct cards. This bounded weighted matching
+        considers combinations while ensuring that no component is reused.
+        """
+        if not options:
+            return []
+        ordered = sorted(options, key=lambda item: float(item["score"]), reverse=True)
+        states: dict[int, tuple[float, tuple[int, ...]]] = {0: (0.0, ())}
+        for option_index, option in enumerate(ordered):
+            rank_id = int(option["rank_comp"]["id"]) - 1
+            suit_id = int(option["suit_comp"]["id"]) - 1
+            if rank_id < 0 or suit_id < 0 or rank_id == suit_id:
+                continue
+            pair_mask = (1 << rank_id) | (1 << suit_id)
+            updated = dict(states)
+            score = float(option["score"])
+            for used_mask, (total_score, chosen) in states.items():
+                if used_mask & pair_mask:
+                    continue
+                new_mask = used_mask | pair_mask
+                new_value = (total_score + score, chosen + (option_index,))
+                current = updated.get(new_mask)
+                if current is None or (
+                    new_value[0], len(new_value[1])
+                ) > (
+                    current[0], len(current[1])
+                ):
+                    updated[new_mask] = new_value
+
+            if len(updated) > max_states:
+                kept = sorted(
+                    updated.items(),
+                    key=lambda item: (item[1][0], len(item[1][1])),
+                    reverse=True,
+                )[:max_states]
+                updated = dict(kept)
+            states = updated
+
+        _mask, (_score, chosen_indices) = max(
+            states.items(),
+            key=lambda item: (item[1][0], len(item[1][1])),
+        )
+        return [ordered[index] for index in chosen_indices]
+
+    @staticmethod
+    def _fan_card_quad(
+        rank_bbox: tuple[int, int, int, int],
+        suit_bbox: tuple[int, int, int, int],
+        angle_degrees: float,
+    ) -> np.ndarray:
+        """Estimate the full card footprint from its exposed top-left index."""
+        theta = np.radians(float(angle_degrees))
+        along = np.asarray([np.cos(theta), np.sin(theta)], dtype=np.float32)
+        down = np.asarray([-np.sin(theta), np.cos(theta)], dtype=np.float32)
+
+        rx1, ry1, _rx2, _ry2 = rank_bbox
+        _sx1, _sy1, sx2, sy2 = suit_bbox
+        rank_top_left = np.asarray([rx1, ry1], dtype=np.float32)
+        suit_top_right = np.asarray([sx2, sy2], dtype=np.float32)
+        projected_span = float(np.dot(suit_top_right - rank_top_left, along))
+
+        # In this game layout the rank/suit index covers most, but not all,
+        # of the card's top edge. Add a small right margin and clamp to a
+        # plausible on-screen card width.
+        card_width = float(np.clip(projected_span + 12.0, 52.0, 138.0))
+        card_height = card_width / 0.69
+
+        top_left = rank_top_left - along * 4.0 - down * 4.0
+        top_right = top_left + along * card_width
+        bottom_right = top_right + down * card_height
+        bottom_left = top_left + down * card_height
+        return np.asarray(
+            [top_left, top_right, bottom_right, bottom_left],
+            dtype=np.float32,
+        )
 
     @staticmethod
     def _iou(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
