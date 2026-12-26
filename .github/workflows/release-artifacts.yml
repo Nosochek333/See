@@ -28,7 +28,7 @@ jobs:
       - name: Upload release ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: Card-Screen-Vision-\${{ github.ref_name }}
+          name: Card-Screen-Vision-Release
           path: dist/*.zip
           if-no-files-found: error
           retention-days: 30
