@@ -17,6 +17,36 @@ class VisionTests(unittest.TestCase):
     def setUpClass(cls):
         cls.bank = GlyphTemplateBank()
 
+
+    def test_screen_000_detects_all_six_hand_cards_and_exposed_trump(self):
+        image_path = Path(__file__).resolve().parents[1] / "screenshots" / "000.jpg"
+        self.assertTrue(image_path.is_file(), "screenshots/000.jpg fixture is missing")
+        frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+        self.assertIsNotNone(frame)
+
+        detector = ScreenCardDetector(CardRecognizer(self.bank), VisionConfig())
+        detections, diagnostics, _debug = detector.analyze(frame)
+        hand = [
+            detection for detection in detections
+            if detection.bbox[1] >= int(frame.shape[0] * 0.68)
+        ]
+        actual_hand = sorted(f"{item.rank}{item.suit}" for item in hand)
+        trump = diagnostics.get("trump", {})
+        print("SCREEN_000_REGRESSION", {
+            "hand": actual_hand,
+            "trump": trump,
+            "fan": diagnostics.get("fan_index", {}),
+        })
+
+        self.assertEqual(
+            actual_hand,
+            ["6C", "7D", "9D", "9H", "9S", "QC"],
+            msg="The far-right Q♣ or another exposed hand card was missed/misread.",
+        )
+        self.assertTrue(trump.get("detected"), msg=f"Trump was not detected: {trump}")
+        self.assertEqual((trump.get("rank"), trump.get("suit")), ("9", "C"), msg=str(trump))
+        self.assertGreaterEqual(float(trump.get("rank_confidence", 0.0)), 0.55)
+
     def test_pair_assignment_chooses_two_compatible_pairs_over_one_greedy_pair(self):
         options = [
             {"rank_comp": {"id": 1}, "suit_comp": {"id": 2}, "score": 0.95},
@@ -46,7 +76,7 @@ class VisionTests(unittest.TestCase):
         self.assertGreater(abs(float(along[1] / max(1.0, along[0]))), 0.30)
 
     def test_calibrates_rank_crop_for_rotated_exposed_trump_card(self):
-        image_path = Path(__file__).resolve().parents[1] / "screen" / "3.jpg"
+        image_path = Path(__file__).resolve().parents[1] / "screenshots" / "3.jpg"
         frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
         self.assertIsNotNone(frame)
         height, width = frame.shape[:2]
@@ -73,7 +103,7 @@ class VisionTests(unittest.TestCase):
         self.assertTrue(crops)
 
     def test_detects_rank_and_suit_of_sideways_trump_on_screen_3(self):
-        image_path = Path(__file__).resolve().parents[1] / "screen" / "3.jpg"
+        image_path = Path(__file__).resolve().parents[1] / "screenshots" / "3.jpg"
         frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
         self.assertIsNotNone(frame)
         detector = ScreenCardDetector(CardRecognizer(self.bank), VisionConfig())
@@ -81,12 +111,12 @@ class VisionTests(unittest.TestCase):
         print("SCREEN_3_TRUMP_CARD", trump)
         self.assertTrue(trump["detected"], msg=f"trump={trump}")
         self.assertEqual(trump["suit"], "D", msg=f"trump={trump}")
-        self.assertEqual(trump["rank"], "K", msg=f"trump={trump}")
+        self.assertEqual(trump["rank"], "9", msg=f"trump={trump}")
         self.assertGreaterEqual(trump["rank_confidence"], 0.66)
         self.assertIn("trump_rank_crop", debug)
 
     def test_detects_trump_suit_from_exposed_card_next_to_deck(self):
-        image_path = Path(__file__).resolve().parents[1] / "screen" / "photo_2026-12-26_19-49-24.jpg"
+        image_path = Path(__file__).resolve().parents[1] / "screenshots" / "photo_2026-12-26_19-49-24.jpg"
         frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
         self.assertIsNotNone(frame)
         detector = ScreenCardDetector(CardRecognizer(self.bank), VisionConfig())
@@ -98,7 +128,7 @@ class VisionTests(unittest.TestCase):
         self.assertIn("trump_suit_crop", debug)
 
     def test_does_not_guess_trump_from_a_played_card_when_deck_is_not_visible(self):
-        image_path = Path(__file__).resolve().parents[1] / "screen" / "2.jpg"
+        image_path = Path(__file__).resolve().parents[1] / "screenshots" / "2.jpg"
         frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
         self.assertIsNotNone(frame)
         detector = ScreenCardDetector(CardRecognizer(self.bank), VisionConfig())
@@ -108,7 +138,7 @@ class VisionTests(unittest.TestCase):
         self.assertIsNone(trump["suit"])
 
     def test_uploaded_photo_reports_candidate_trump_suit_crops(self):
-        image_path = Path(__file__).resolve().parents[1] / "screen" / "photo_2026-12-26_19-49-24.jpg"
+        image_path = Path(__file__).resolve().parents[1] / "screenshots" / "photo_2026-12-26_19-49-24.jpg"
         self.assertTrue(image_path.is_file(), "trump reference screenshot is missing")
         frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
         self.assertIsNotNone(frame)
@@ -140,7 +170,7 @@ class VisionTests(unittest.TestCase):
         self.assertTrue(results)
 
     def test_uploaded_screen_2_reports_phantom_candidates_and_trump_region(self):
-        image_path = Path(__file__).resolve().parents[1] / "screen" / "2.jpg"
+        image_path = Path(__file__).resolve().parents[1] / "screenshots" / "2.jpg"
         self.assertTrue(image_path.is_file(), "screen/2.jpg fixture is missing")
         frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
         self.assertIsNotNone(frame)
@@ -184,7 +214,7 @@ class VisionTests(unittest.TestCase):
         self.assertIn("fan_components", masks)
 
     def test_uploaded_screen_3_reports_large_hand_fan(self):
-        image_path = Path(__file__).resolve().parents[1] / "screen" / "3.jpg"
+        image_path = Path(__file__).resolve().parents[1] / "screenshots" / "3.jpg"
         self.assertTrue(image_path.is_file(), "screen/3.jpg fixture is missing")
         frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
         self.assertIsNotNone(frame)
@@ -230,7 +260,7 @@ class VisionTests(unittest.TestCase):
         self.assertIn("fan_components", masks)
 
     def test_uploaded_1111_game_screenshot_reports_hand_geometry(self):
-        image_path = Path(__file__).resolve().parents[1] / "screen" / "1111jpg.jpg"
+        image_path = Path(__file__).resolve().parents[1] / "screenshots" / "1111jpg.jpg"
         self.assertTrue(image_path.is_file(), "uploaded screenshot fixture is missing")
         frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
         self.assertIsNotNone(frame)

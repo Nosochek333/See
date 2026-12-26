@@ -21,6 +21,7 @@ class VisionConfig:
     show_confidence: bool = True
     show_boxes: bool = True
     debug_directory: str = "debug"
+    advisor_enabled: bool = False
 
 
 def load_config(path: Path) -> VisionConfig:
@@ -30,6 +31,7 @@ def load_config(path: Path) -> VisionConfig:
 
     screen = parser["screen"] if parser.has_section("screen") else {}
     overlay = parser["overlay"] if parser.has_section("overlay") else {}
+    advisor = parser["advisor"] if parser.has_section("advisor") else {}
 
     def get_int(section, key: str, default: int, low: int, high: int) -> int:
         try:
@@ -63,4 +65,5 @@ def load_config(path: Path) -> VisionConfig:
         show_confidence=get_bool(overlay, "show_confidence", True),
         show_boxes=get_bool(overlay, "show_boxes", True),
         debug_directory=str(overlay.get("debug_directory", "debug")),
+        advisor_enabled=get_bool(advisor, "enabled", False),
     )

@@ -96,7 +96,7 @@ def main() -> int:
 
     print("\nПодготовка локальных шаблонов рангов и мастей...")
     try:
-        templates = GlyphTemplateBank(extra_font_dirs=[ROOT / "fonts_custom"])
+        templates = GlyphTemplateBank(extra_font_dirs=[ROOT / "assets" / "fonts_custom"])
         diagnostics = templates.diagnostics()
     except Exception:
         logger.exception("Не удалось подготовить шаблоны символов")
@@ -115,7 +115,7 @@ def main() -> int:
     stop_event = threading.Event()
     worker = CaptureWorker(detector, config.capture_interval_ms, results, stop_event)
     try:
-        advisor_enabled = config.getboolean("advisor", "enabled", fallback=False)
+        advisor_enabled = config.advisor_enabled
         logger.info("Панель Durak AI: %s", "включена" if advisor_enabled else "выключена")
         app = OverlayApp(
             language, config, worker, results, stop_event,

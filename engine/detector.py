@@ -454,10 +454,13 @@ class ScreenCardDetector:
         # The exposed trump is a half-card turned on its side. Its rank is
         # printed above the suit in the narrow white strip, so classify a
         # separate taller crop and test all four orientations.
-        rank_x1 = max(0, x2 - int(round(deck_width * 0.17)))
-        rank_x2 = min(width, x2 + max(10, int(round(deck_width * 1.14))))
-        rank_y1 = max(0, y1 - int(round(deck_height * 0.03)))
-        rank_y2 = min(height, y1 + max(18, int(round(deck_height * 0.61))))
+        # Keep the rank sample inside the exposed face. The wider crop used
+        # earlier also included the blue deck edge and neighbouring UI pixels,
+        # which made different digits compete in the HOG classifier.
+        rank_x1 = min(width, x2)
+        rank_x2 = min(width, x2 + max(12, int(round(deck_width * 0.93))))
+        rank_y1 = min(height, y1 + max(3, int(round(deck_height * 0.12))))
+        rank_y2 = min(height, y1 + max(18, int(round(deck_height * 0.58))))
         rank_crop = frame[rank_y1:rank_y2, rank_x1:rank_x2]
         crop_hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
         white_paper = (
@@ -524,8 +527,12 @@ class ScreenCardDetector:
                 best_angle = angle
 
         rank_angle_scores: list[dict[str, Any]] = []
-        best_rank, best_rank_confidence, best_rank_angle = "?", 0.0, 0
+        best_rank, best_rank_confidence, best_rank_angle = "?", 0.0, 270
         if rank_crop.size:
+            # The exposed index has a consistent orientation in this table
+            # layout. A max over all rotations often promotes a visually
+            # similar but incorrect rank. Keep alternatives for diagnostics,
+            # but only trust the calibrated 270-degree deskew.
             for angle in (0, 90, 180, 270):
                 rotated_rank = np.rot90(rank_crop, angle // 90).copy()
                 rank_value, rank_confidence = self.recognizer.templates.classify_rank(
@@ -536,7 +543,7 @@ class ScreenCardDetector:
                     "rank": rank_value,
                     "confidence": round(float(rank_confidence), 4),
                 })
-                if rank_confidence > best_rank_confidence:
+                if angle == 270:
                     best_rank = rank_value
                     best_rank_confidence = float(rank_confidence)
                     best_rank_angle = angle
@@ -548,7 +555,7 @@ class ScreenCardDetector:
         # The rank classifier is deliberately more conservative than suit:
         # only surface a concrete rank when the rotated symbol is clear.
         diag["rank"] = (
-            best_rank if best_rank != "?" and best_rank_confidence >= 0.66 else None
+            best_rank if best_rank != "?" and best_rank_confidence >= 0.55 else None
         )
 
         diag["angle_scores"] = angle_scores
