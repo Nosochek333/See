@@ -1,4 +1,5 @@
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
@@ -109,6 +110,86 @@ class VisionTests(unittest.TestCase):
                     self.assertEqual(result.suit, suit)
                     self.assertGreaterEqual(result.confidence, 0.60)
 
+    def test_classify_both_matches_independent_rank_and_suit_calls(self):
+        fonts = self.bank.discover_fonts(limit=1)
+        self.assertTrue(fonts)
+        font = ImageFont.truetype(str(fonts[0]), 44)
+        image = Image.new("RGB", (110, 110), (255, 255, 255))
+        draw = ImageDraw.Draw(image)
+        draw.text((12, 4), "A", font=font, fill=(205, 15, 15))
+        crop = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
+
+        feature = self.bank._feature(crop)
+        expected_rank = GlyphTemplateBank._best_match(feature, self.bank.rank_matrix)
+        expected_suit = GlyphTemplateBank._best_match(
+            feature, self.bank.suit_matrix, allowed={"H", "D"}
+        )
+        combined_rank, combined_suit = self.bank.classify_both(
+            crop, allowed_suits={"H", "D"}
+        )
+        self.assertEqual(combined_rank[0], expected_rank[0])
+        self.assertAlmostEqual(combined_rank[1], expected_rank[1], places=5)
+        self.assertEqual(combined_suit[0], expected_suit[0])
+        self.assertAlmostEqual(combined_suit[1], expected_suit[1], places=5)
+        scalar_rank = self.bank.classify_rank(crop)
+        scalar_suit = self.bank.classify_suit(crop, allowed={"H", "D"})
+        self.assertEqual(scalar_rank[0], expected_rank[0])
+        self.assertAlmostEqual(scalar_rank[1], expected_rank[1], places=5)
+        self.assertEqual(scalar_suit[0], expected_suit[0])
+        self.assertAlmostEqual(scalar_suit[1], expected_suit[1], places=5)
+
+    def test_batched_feature_classification_matches_scalar_reference(self):
+        fonts = self.bank.discover_fonts(limit=1)
+        self.assertTrue(fonts)
+        font = ImageFont.truetype(str(fonts[0]), 44)
+        image = Image.new("RGB", (110, 110), (255, 255, 255))
+        draw = ImageDraw.Draw(image)
+        draw.text((12, 4), "A", font=font, fill=(205, 15, 15))
+        crop = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
+
+        features = self.bank.extract_features([crop, crop, crop])
+        actual = self.bank.classify_features(
+            features,
+            ["rank", "suit", "both"],
+            [None, {"H", "D"}, {"H", "D"}],
+        )
+        expected_rank = GlyphTemplateBank._best_match(
+            features[0], self.bank.rank_matrix
+        )
+        expected_suit = GlyphTemplateBank._best_match(
+            features[0], self.bank.suit_matrix, allowed={"H", "D"}
+        )
+        self.assertEqual(actual[0][0][0], expected_rank[0])
+        self.assertAlmostEqual(actual[0][0][1], expected_rank[1], places=5)
+        self.assertEqual(actual[0][1], ("?", 0.0))
+        self.assertEqual(actual[1][0], ("?", 0.0))
+        self.assertEqual(actual[1][1][0], expected_suit[0])
+        self.assertAlmostEqual(actual[1][1][1], expected_suit[1], places=5)
+        self.assertEqual(actual[2][0][0], expected_rank[0])
+        self.assertAlmostEqual(actual[2][0][1], expected_rank[1], places=5)
+        self.assertEqual(actual[2][1][0], expected_suit[0])
+        self.assertAlmostEqual(actual[2][1][1], expected_suit[1], places=5)
+
+    def test_parallel_analysis_matches_serial_analysis(self):
+        frame = self._make_card_frame(rank="10", suit="♥", angle=-17)
+        detector = ScreenCardDetector(
+            CardRecognizer(self.bank),
+            VisionConfig(processing_width=900, min_card_area=1800, max_candidates=30),
+        )
+        serial, serial_diag, _ = detector.analyze(frame)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            parallel, parallel_diag, _ = detector.analyze(frame, executor=pool)
+
+        self.assertEqual(
+            [(item.rank, item.suit, item.bbox) for item in parallel],
+            [(item.rank, item.suit, item.bbox) for item in serial],
+        )
+        self.assertEqual(
+            parallel_diag["candidates_before_dedup"],
+            serial_diag["candidates_before_dedup"],
+        )
+        self.assertEqual(parallel_diag["detections"], serial_diag["detections"])
+
     def test_detects_six_overlapped_tilted_cards_from_visible_fan_indices(self):
         """The fan path must work when most of each card outline is covered."""
         fonts = GlyphTemplateBank.discover_fonts(limit=90)
@@ -144,6 +225,8 @@ class VisionTests(unittest.TestCase):
         })
         self.assertEqual(len(found), 6)
         self.assertEqual(fan_diag["accepted"], 6)
+        self.assertGreaterEqual(fan_diag["rank_role_components"], 6)
+        self.assertGreaterEqual(fan_diag["suit_role_components"], 6)
         self.assertIn("fan_components", masks)
         self.assertTrue(all(item.confidence >= 0.60 for item in found))
 

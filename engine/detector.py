@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any
+from concurrent.futures import Executor
+import time
 
 import cv2
 import numpy as np
@@ -188,12 +190,7 @@ class ScreenCardDetector:
     def _classify_fan_glyph(
         self, crop: np.ndarray, *, kind: str, allowed_suits: set[str] | None = None
     ) -> tuple[str, float]:
-        """Classify a fan-index glyph, retrying mild rotations when needed.
-
-        Full-card recognition rectifies the whole card. Overlapped fan cards do not
-        expose a complete outline, so their small rank/suit glyphs are read directly.
-        Searching nearby rotations makes this path tolerant of the card's fan angle.
-        """
+        """Compatibility classifier with a small, bounded rotation retry."""
         templates = self.recognizer.templates
         if kind == "rank":
             best_label, best_confidence = templates.classify_rank(crop)
@@ -201,15 +198,40 @@ class ScreenCardDetector:
         else:
             best_label, best_confidence = templates.classify_suit(crop, allowed=allowed_suits)
             classify = lambda image: templates.classify_suit(image, allowed=allowed_suits)
-        # Avoid extra HOG passes for clear glyphs; ambiguous/tilted ones get a
-        # six-angle search. The zero-angle result always remains a candidate.
-        if best_confidence < 0.90:
-            for angle in (-24, -16, -8, 8, 16, 24):
+
+        if best_confidence < 0.76:
+            for angle in (-18, 18):
                 rotated = self._rotate_glyph(crop, angle)
                 label, confidence = classify(rotated)
                 if confidence > best_confidence:
                     best_label, best_confidence = label, confidence
         return best_label, float(best_confidence)
+
+    def _classify_fan_glyph_pair(
+        self, crop: np.ndarray, allowed_suits: set[str]
+    ) -> tuple[str, float, str, float]:
+        """Classify both roles from one HOG vector; only retry ambiguous glyphs."""
+        templates = self.recognizer.templates
+        (rank, rank_conf), (suit, suit_conf) = templates.classify_both(
+            crop, allowed_suits=allowed_suits
+        )
+
+        # The old implementation ran six rotations for almost every component
+        # and extracted HOG twice (once for rank, once for suit). Retry only
+        # ambiguous glyphs, at the two useful fan-angle extremes, sharing each
+        # rotated HOG vector between both classifiers.
+        if min(rank_conf, suit_conf) < 0.76:
+            for angle in (-18, 18):
+                rotated = self._rotate_glyph(crop, angle)
+                rotated_rank, rotated_suit = templates.classify_both(
+                    rotated, allowed_suits=allowed_suits
+                )
+                if rotated_rank[1] > rank_conf:
+                    rank, rank_conf = rotated_rank
+                if rotated_suit[1] > suit_conf:
+                    suit, suit_conf = rotated_suit
+
+        return rank, float(rank_conf), suit, float(suit_conf)
 
     @staticmethod
     def _axis_aligned_quad(bbox: tuple[int, int, int, int]) -> tuple[tuple[int, int], ...]:
@@ -221,6 +243,7 @@ class ScreenCardDetector:
         frame: np.ndarray,
         table_bounds: list[int] | None,
         existing: list[CardDetection],
+        executor: Executor | None = None,
     ) -> tuple[list[CardDetection], dict[str, Any], dict[str, np.ndarray]]:
         """Detect rank/suit pairs on partially hidden cards spread in a fan.
 
@@ -233,6 +256,8 @@ class ScreenCardDetector:
         height, width = frame.shape[:2]
         empty_diag = {
             "enabled": bool(table_bounds), "components": 0, "pair_candidates": 0,
+            "rank_role_components": 0, "suit_role_components": 0,
+            "dual_role_components": 0, "rotation_retries": 0,
             "accepted": 0, "rejected": 0, "candidates": [],
             "reason": None if table_bounds else "green_table_not_detected",
         }
@@ -274,17 +299,14 @@ class ScreenCardDetector:
         }
 
         component_overlay = frame.copy()
-        components: list[dict[str, Any]] = []
-        component_counter = 0
+        raw_components: list[dict[str, Any]] = []
         for color_name, mask in color_masks.items():
-            count, labels, stats, _centers = cv2.connectedComponentsWithStats(mask, 8)
-            allowed = {"H", "D"} if color_name == "red" else {"S", "C"}
+            count, _labels, stats, _centers = cv2.connectedComponentsWithStats(mask, 8)
             for label_index in range(1, count):
                 x, y, glyph_w, glyph_h, area = map(int, stats[label_index])
                 cx, cy = x + glyph_w / 2.0, y + glyph_h / 2.0
                 # Index characters are much smaller than the large suit pips in
-                # the body of a card. These bounds retain 10/J/Q/K and small suits
-                # while rejecting most pips and illustrations.
+                # the body of a card. These bounds retain 10/J/Q/K and small suits.
                 if not (55 <= area <= 1450 and 7 <= glyph_w <= 72 and 12 <= glyph_h <= 66):
                     continue
                 if not (top <= cy <= bottom - 8 and left <= cx <= right - 4):
@@ -292,29 +314,124 @@ class ScreenCardDetector:
                 crop = frame[y:y + glyph_h, x:x + glyph_w]
                 if crop.size == 0:
                     continue
-                rank, rank_conf = self._classify_fan_glyph(crop, kind="rank")
-                suit, suit_conf = self._classify_fan_glyph(
-                    crop, kind="suit", allowed_suits=allowed
-                )
-                component_counter += 1
-                comp = {
-                    "id": component_counter,
+                raw_components.append({
                     "color": color_name,
                     "bbox": (x, y, x + glyph_w, y + glyph_h),
                     "center": (cx, cy),
-                    "rank": rank,
-                    "rank_confidence": rank_conf,
-                    "suit": suit,
-                    "suit_confidence": suit_conf,
                     "crop": crop,
-                }
-                components.append(comp)
-                color = (0, 0, 255) if color_name == "red" else (255, 180, 0)
-                cv2.rectangle(component_overlay, (x, y), (x + glyph_w, y + glyph_h), color, 1)
-                cv2.putText(
-                    component_overlay, f"{component_counter}:{rank}/{suit}",
-                    (x, max(14, y - 3)), cv2.FONT_HERSHEY_SIMPLEX, 0.32, color, 1, cv2.LINE_AA,
-                )
+                })
+
+        # A geometric pair always has its rank on the left and suit on the right.
+        # Record the roles first so most glyphs are classified only once.
+        rank_candidate_indices: set[int] = set()
+        suit_candidate_indices: set[int] = set()
+        for first_index, first in enumerate(raw_components):
+            fx, fy = first["center"]
+            for second_index, second in enumerate(raw_components):
+                if first_index == second_index or first["color"] != second["color"]:
+                    continue
+                sx, sy = second["center"]
+                dx, dy = sx - fx, abs(sy - fy)
+                if 25.0 <= dx <= 88.0 and dy <= 30.0:
+                    rank_candidate_indices.add(first_index)
+                    suit_candidate_indices.add(second_index)
+
+        pairable_indices = rank_candidate_indices | suit_candidate_indices
+        raw_components = [
+            {
+                **item,
+                "role": (
+                    "both" if index in rank_candidate_indices and index in suit_candidate_indices
+                    else "rank" if index in rank_candidate_indices
+                    else "suit"
+                ),
+            }
+            for index, item in enumerate(raw_components)
+            if index in pairable_indices
+        ]
+
+        classification_started = time.perf_counter()
+        templates = self.recognizer.templates
+        roles = [item["role"] for item in raw_components]
+        allowed_suits = [
+            {"H", "D"} if item["color"] == "red" else {"S", "C"}
+            for item in raw_components
+        ]
+        base_features = templates.extract_features(
+            [item["crop"] for item in raw_components], executor=executor
+        )
+        classified_results = templates.classify_features(
+            base_features, roles, allowed_suits
+        )
+
+        # Only ambiguous role-specific predictions get the two existing angle
+        # retries. All retries are evaluated as one batch rather than as many
+        # tiny per-glyph matrix operations.
+        rotation_jobs: list[tuple[int, float]] = []
+        for index, (rank_result, suit_result) in enumerate(classified_results):
+            role = roles[index]
+            confidence = (
+                min(rank_result[1], suit_result[1]) if role == "both"
+                else rank_result[1] if role == "rank"
+                else suit_result[1]
+            )
+            if confidence < 0.76:
+                rotation_jobs.extend(((index, -18.0), (index, 18.0)))
+
+        if rotation_jobs:
+            rotated_crops = [
+                self._rotate_glyph(raw_components[index]["crop"], angle)
+                for index, angle in rotation_jobs
+            ]
+            rotated_features = templates.extract_features(
+                rotated_crops, executor=executor
+            )
+            rotated_roles = [roles[index] for index, _angle in rotation_jobs]
+            rotated_allowed = [allowed_suits[index] for index, _angle in rotation_jobs]
+            rotated_results = templates.classify_features(
+                rotated_features, rotated_roles, rotated_allowed
+            )
+            for (index, _angle), (rotated_rank, rotated_suit) in zip(
+                rotation_jobs, rotated_results
+            ):
+                current_rank, current_suit = classified_results[index]
+                role = roles[index]
+                if role in {"rank", "both"} and rotated_rank[1] > current_rank[1]:
+                    current_rank = rotated_rank
+                if role in {"suit", "both"} and rotated_suit[1] > current_suit[1]:
+                    current_suit = rotated_suit
+                classified_results[index] = (current_rank, current_suit)
+
+        classification_ms = (time.perf_counter() - classification_started) * 1000.0
+        classified_components = [
+            {
+                **raw,
+                "rank": pair[0][0],
+                "rank_confidence": pair[0][1],
+                "suit": pair[1][0],
+                "suit_confidence": pair[1][1],
+            }
+            for raw, pair in zip(raw_components, classified_results)
+        ]
+
+        role_counts = Counter(roles)
+        components: list[dict[str, Any]] = [];
+        for component_counter, comp in enumerate(classified_components, start=1):
+            comp["id"] = component_counter
+            components.append(comp)
+            x1, y1, x2, y2 = comp["bbox"]
+            color = (0, 0, 255) if comp["color"] == "red" else (255, 180, 0)
+            cv2.rectangle(component_overlay, (x1, y1), (x2, y2), color, 1)
+            cv2.putText(
+                component_overlay,
+                f"{component_counter}:{comp['rank']}/{comp['suit']}",
+                (x1, max(14, y1 - 3)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.32,
+                color,
+                1,
+                cv2.LINE_AA,
+            )
 
         # Pair a rank with a suit to its right. The visible game deck prints both
         # in the card's upper index band; the line may slope with the fan angle.
@@ -435,6 +552,11 @@ class ScreenCardDetector:
             "enabled": True,
             "search_region": [left, top, right, bottom],
             "components": len(components),
+            "rank_role_components": role_counts.get("rank", 0) + role_counts.get("both", 0),
+            "suit_role_components": role_counts.get("suit", 0) + role_counts.get("both", 0),
+            "dual_role_components": role_counts.get("both", 0),
+            "rotation_retries": len(rotation_jobs),
+            "classification_ms": round(classification_ms, 2),
             "pair_candidates": len(pair_options),
             "accepted": len(fan_detections),
             "rejected": rejected_pairs,
@@ -442,11 +564,181 @@ class ScreenCardDetector:
         }
         return fan_detections, fan_diag, debug_masks
 
-    def analyze(self, frame: np.ndarray) -> tuple[list[CardDetection], dict[str, Any], dict[str, np.ndarray]]:
+    def _extract_mask_candidates(
+        self,
+        mask_name: str,
+        mask: np.ndarray,
+        scale: float,
+        min_area: float,
+        max_area: float,
+    ) -> tuple[list[dict[str, Any]], dict[str, int]]:
+        """Extract independent geometry candidates from one threshold mask."""
+        contours, _ = cv2.findContours(mask.copy(), cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+        ordered = sorted(contours, key=cv2.contourArea, reverse=True)
+        considered = ordered[:800]
+        counts: Counter[str] = Counter()
+        counts["contours_total"] = len(contours)
+        counts["contours_examined"] = len(considered)
+        counts["contours_skipped_limit"] = max(0, len(ordered) - len(considered))
+        found: list[dict[str, Any]] = []
+
+        for contour in considered:
+            area = float(cv2.contourArea(contour))
+            if area < min_area * 0.20:
+                counts["reject_contour_too_small"] += 1
+                continue
+            if area > max_area:
+                counts["reject_contour_too_large"] += 1
+                continue
+
+            rect = cv2.minAreaRect(contour)
+            rw, rh = rect[1]
+            if rw < 2 or rh < 2:
+                counts["reject_degenerate_rect"] += 1
+                continue
+            long_side, short_side = max(rw, rh), min(rw, rh)
+            ratio = short_side / max(1.0, long_side)
+            if not (0.50 <= ratio <= 0.88):
+                counts["reject_aspect_ratio"] += 1
+                continue
+
+            rect_area = float(rw * rh)
+            fill = area / max(1.0, rect_area)
+            if fill < 0.40 or fill > 1.25:
+                counts["reject_fill_ratio"] += 1
+                continue
+            if rect_area < min_area:
+                counts["reject_rect_too_small"] += 1
+                continue
+            if rect_area > max_area:
+                counts["reject_rect_too_large"] += 1
+                continue
+
+            quad = cv2.boxPoints(rect).astype(np.float32)
+            perimeter = cv2.arcLength(contour, True)
+            approx = cv2.approxPolyDP(contour, 0.025 * perimeter, True)
+            if len(approx) == 4 and cv2.isContourConvex(approx):
+                approx_quad = approx.reshape(4, 2).astype(np.float32)
+                qarea = abs(cv2.contourArea(approx_quad))
+                if qarea >= rect_area * 0.60:
+                    quad = approx_quad
+
+            score = (
+                0.55 * (1.0 - min(1.0, abs(ratio - 0.715) / 0.22))
+                + 0.45 * max(0.0, min(1.0, fill))
+            )
+            if scale < 1.0:
+                quad /= scale
+            bbox = self._quad_bbox(quad)
+            diagnostic = {
+                "mask": mask_name,
+                "bbox": [int(v) for v in bbox],
+                "quad": [[int(x), int(y)] for x, y in quad],
+                "contour_area": round(area / (scale * scale), 1),
+                "rect_area": round(rect_area / (scale * scale), 1),
+                "ratio": round(float(ratio), 4),
+                "fill": round(float(fill), 4),
+                "score": round(float(score), 4),
+                "status": "pending_dedup",
+            }
+            found.append({
+                "quad": quad,
+                "score": score,
+                "bbox": bbox,
+                "diagnostic": diagnostic,
+            })
+            counts["passed_geometry"] += 1
+
+        return found, dict(counts)
+
+    def _recognize_candidate(
+        self,
+        frame: np.ndarray,
+        index: int,
+        candidate: dict[str, Any],
+        green_bounds_full: list[int] | None,
+    ) -> tuple[CardDetection | None, dict[str, Any], bool, bool]:
+        """Recognize one already-deduplicated rectangle without shared mutation."""
+        diagnostic = candidate["diagnostic"]
+        bbox = self._quad_bbox(candidate["quad"])
+
+        if green_bounds_full is not None:
+            card_center_x = (bbox[0] + bbox[2]) / 2.0
+            table_left, table_right = green_bounds_full
+            if card_center_x < table_left - 10 or card_center_x > table_right + 10:
+                diagnostic["recognition_status"] = "outside_detected_green_table"
+                return None, {
+                    "candidate": index + 1,
+                    "bbox": diagnostic["bbox"],
+                    "status": "outside_detected_green_table",
+                }, True, False
+
+        warped = warp_card(frame, candidate["quad"])
+        if warped is None:
+            diagnostic["recognition_status"] = "warp_failed"
+            return None, {
+                "candidate": index + 1,
+                "status": "warp_failed",
+            }, False, False
+
+        white_ratio = self._white_card_surface_ratio(warped)
+        diagnostic["white_surface_ratio"] = round(white_ratio, 4)
+        if white_ratio < 0.52:
+            diagnostic["recognition_status"] = "not_white_card_surface"
+            return None, {
+                "candidate": index + 1,
+                "bbox": diagnostic["bbox"],
+                "status": "not_white_card_surface",
+                "white_surface_ratio": round(white_ratio, 4),
+            }, False, True
+
+        recognized = self.recognizer.recognize(warped)
+        diagnostic["recognized_rank"] = recognized.rank
+        diagnostic["recognized_suit"] = recognized.suit
+        diagnostic["confidence"] = round(float(recognized.confidence), 4)
+        diagnostic["rank_confidence"] = round(float(recognized.rank_confidence), 4)
+        diagnostic["suit_confidence"] = round(float(recognized.suit_confidence), 4)
+        diagnostic["recognition_orientation"] = int(recognized.orientation)
+
+        if recognized.confidence < self.config.min_confidence:
+            diagnostic["recognition_status"] = "below_min_confidence"
+            status = "below_min_confidence"
+            detection = None
+        elif recognized.rank == "?" or recognized.suit == "?":
+            diagnostic["recognition_status"] = "unknown_rank_or_suit"
+            status = "unknown_rank_or_suit"
+            detection = None
+        else:
+            diagnostic["recognition_status"] = "recognized"
+            status = "recognized"
+            detection = CardDetection(
+                rank=recognized.rank,
+                suit=recognized.suit,
+                confidence=recognized.confidence,
+                rank_confidence=recognized.rank_confidence,
+                suit_confidence=recognized.suit_confidence,
+                quad=tuple((int(x), int(y)) for x, y in candidate["quad"]),
+                bbox=bbox,
+            )
+
+        return detection, {
+            "candidate": index + 1,
+            "bbox": diagnostic["bbox"],
+            "status": status,
+            "rank": recognized.rank,
+            "suit": recognized.suit,
+            "confidence": round(float(recognized.confidence), 4),
+            "white_surface_ratio": round(white_ratio, 4),
+        }, False, False
+
+    def analyze(
+        self, frame: np.ndarray, executor: Executor | None = None
+    ) -> tuple[list[CardDetection], dict[str, Any], dict[str, np.ndarray]]:
         """Return detections, machine-readable diagnostics, and masks for F9 reports."""
         if frame is None or frame.size == 0:
             return [], {"error": "empty_frame", "frame_shape": None, "masks": {}, "candidates": []}, {}
 
+        analysis_started = time.perf_counter()
         height, width = frame.shape[:2]
         scale = min(1.0, self.config.processing_width / max(1, width))
         small = (
@@ -471,6 +763,7 @@ class ScreenCardDetector:
             if green_bounds_small is not None else None
         )
 
+        preprocess_finished = time.perf_counter()
         diagnostics: dict[str, Any] = {
             "frame_shape": [int(height), int(width), int(frame.shape[2]) if frame.ndim == 3 else 1],
             "working_shape": [int(sh), int(sw)],
@@ -489,78 +782,27 @@ class ScreenCardDetector:
             "candidates_after_dedup": 0,
             "candidates": [],
             "recognized": [],
+            "timings_ms": {},
         }
 
+        mask_jobs = list(masks)
+        if executor is not None and len(mask_jobs) > 1:
+            scanned_masks = list(executor.map(
+                lambda item: self._extract_mask_candidates(
+                    item[0], item[1], scale, min_area, max_area
+                ),
+                mask_jobs,
+            ))
+        else:
+            scanned_masks = [
+                self._extract_mask_candidates(name, mask, scale, min_area, max_area)
+                for name, mask in mask_jobs
+            ]
+
         found: list[dict[str, Any]] = []
-        for mask_name, mask in masks:
-            contours, _ = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
-            ordered = sorted(contours, key=cv2.contourArea, reverse=True)
-            considered = ordered[:800]
-            counts: Counter[str] = Counter()
-            counts["contours_total"] = len(contours)
-            counts["contours_examined"] = len(considered)
-            counts["contours_skipped_limit"] = max(0, len(ordered) - len(considered))
-
-            for contour in considered:
-                area = float(cv2.contourArea(contour))
-                if area < min_area * 0.20:
-                    counts["reject_contour_too_small"] += 1
-                    continue
-                if area > max_area:
-                    counts["reject_contour_too_large"] += 1
-                    continue
-
-                rect = cv2.minAreaRect(contour)
-                rw, rh = rect[1]
-                if rw < 2 or rh < 2:
-                    counts["reject_degenerate_rect"] += 1
-                    continue
-                long_side, short_side = max(rw, rh), min(rw, rh)
-                ratio = short_side / max(1.0, long_side)
-                if not (0.50 <= ratio <= 0.88):
-                    counts["reject_aspect_ratio"] += 1
-                    continue
-
-                rect_area = float(rw * rh)
-                fill = area / max(1.0, rect_area)
-                if fill < 0.40 or fill > 1.25:
-                    counts["reject_fill_ratio"] += 1
-                    continue
-                if rect_area < min_area:
-                    counts["reject_rect_too_small"] += 1
-                    continue
-                if rect_area > max_area:
-                    counts["reject_rect_too_large"] += 1
-                    continue
-
-                quad = cv2.boxPoints(rect).astype(np.float32)
-                perimeter = cv2.arcLength(contour, True)
-                approx = cv2.approxPolyDP(contour, 0.025 * perimeter, True)
-                if len(approx) == 4 and cv2.isContourConvex(approx):
-                    approx_quad = approx.reshape(4, 2).astype(np.float32)
-                    qarea = abs(cv2.contourArea(approx_quad))
-                    if qarea >= rect_area * 0.60:
-                        quad = approx_quad
-
-                score = 0.55 * (1.0 - min(1.0, abs(ratio - 0.715) / 0.22)) + 0.45 * max(0.0, min(1.0, fill))
-                if scale < 1.0:
-                    quad /= scale
-                bbox = self._quad_bbox(quad)
-                item = {
-                    "mask": mask_name,
-                    "bbox": [int(v) for v in bbox],
-                    "quad": [[int(x), int(y)] for x, y in quad],
-                    "contour_area": round(area / (scale * scale), 1),
-                    "rect_area": round(rect_area / (scale * scale), 1),
-                    "ratio": round(float(ratio), 4),
-                    "fill": round(float(fill), 4),
-                    "score": round(float(score), 4),
-                    "status": "pending_dedup",
-                }
-                found.append({"quad": quad, "score": score, "bbox": bbox, "diagnostic": item})
-                counts["passed_geometry"] += 1
-
-            diagnostics["masks"][mask_name] = dict(counts)
+        for (mask_found, mask_counts), (mask_name, _mask) in zip(scanned_masks, mask_jobs):
+            found.extend(mask_found)
+            diagnostics["masks"][mask_name] = mask_counts
 
         # Keep the report bounded; the counters above still include all examined contours.
         found.sort(key=lambda item: item["score"], reverse=True)
@@ -593,83 +835,34 @@ class ScreenCardDetector:
         diagnostics["candidates_after_dedup"] = len(selected)
         # Include the strongest 250 shape candidates for useful but bounded F9 reports.
         diagnostics["candidates"] = [item["diagnostic"] for item in found[:250]]
+        contours_finished = time.perf_counter()
+
+        jobs = list(enumerate(selected))
+
+        def recognize_job(job):
+            index, candidate = job
+            return self._recognize_candidate(frame, index, candidate, green_bounds_full)
+
+        if executor is not None and len(jobs) > 1:
+            recognized_jobs = list(executor.map(recognize_job, jobs))
+        else:
+            recognized_jobs = [recognize_job(job) for job in jobs]
 
         results: list[CardDetection] = []
         filtered_outside_table = 0
         filtered_non_card_surface = 0
-        for index, candidate in enumerate(selected):
-            diagnostic = candidate["diagnostic"]
-            bbox = self._quad_bbox(candidate["quad"])
-            if green_bounds_full is not None:
-                card_center_x = (bbox[0] + bbox[2]) / 2.0
-                table_left, table_right = green_bounds_full
-                if card_center_x < table_left - 10 or card_center_x > table_right + 10:
-                    diagnostic["recognition_status"] = "outside_detected_green_table"
-                    filtered_outside_table += 1
-                    diagnostics["recognized"].append({
-                        "candidate": index + 1, "bbox": diagnostic["bbox"],
-                        "status": "outside_detected_green_table",
-                    })
-                    continue
-
-            warped = warp_card(frame, candidate["quad"])
-            if warped is None:
-                diagnostic["recognition_status"] = "warp_failed"
-                diagnostics["recognized"].append({"candidate": index + 1, "status": "warp_failed"})
-                continue
-
-            white_ratio = self._white_card_surface_ratio(warped)
-            diagnostic["white_surface_ratio"] = round(white_ratio, 4)
-            if white_ratio < 0.52:
-                diagnostic["recognition_status"] = "not_white_card_surface"
+        for detection, report, outside_table, non_card in recognized_jobs:
+            if detection is not None:
+                results.append(detection)
+            if outside_table:
+                filtered_outside_table += 1
+            if non_card:
                 filtered_non_card_surface += 1
-                diagnostics["recognized"].append({
-                    "candidate": index + 1, "bbox": diagnostic["bbox"],
-                    "status": "not_white_card_surface", "white_surface_ratio": round(white_ratio, 4),
-                })
-                continue
-
-            recognized = self.recognizer.recognize(warped)
-            diagnostic["recognized_rank"] = recognized.rank
-            diagnostic["recognized_suit"] = recognized.suit
-            diagnostic["confidence"] = round(float(recognized.confidence), 4)
-            diagnostic["rank_confidence"] = round(float(recognized.rank_confidence), 4)
-            diagnostic["suit_confidence"] = round(float(recognized.suit_confidence), 4)
-            diagnostic["recognition_orientation"] = int(recognized.orientation)
-
-            if recognized.confidence < self.config.min_confidence:
-                diagnostic["recognition_status"] = "below_min_confidence"
-                status = "below_min_confidence"
-            elif recognized.rank == "?" or recognized.suit == "?":
-                diagnostic["recognition_status"] = "unknown_rank_or_suit"
-                status = "unknown_rank_or_suit"
-            else:
-                diagnostic["recognition_status"] = "recognized"
-                status = "recognized"
-                results.append(CardDetection(
-                    rank=recognized.rank,
-                    suit=recognized.suit,
-                    confidence=recognized.confidence,
-                    rank_confidence=recognized.rank_confidence,
-                    suit_confidence=recognized.suit_confidence,
-                    quad=tuple((int(x), int(y)) for x, y in candidate["quad"]),
-                    bbox=bbox,
-                ))
-            diagnostics["recognized"].append({
-                "candidate": index + 1,
-                "bbox": diagnostic["bbox"],
-                "status": status,
-                "rank": recognized.rank,
-                "suit": recognized.suit,
-                "confidence": round(float(recognized.confidence), 4),
-                "white_surface_ratio": round(white_ratio, 4),
-            })
-
-        diagnostics["filtered_outside_table"] = filtered_outside_table
-        diagnostics["filtered_non_card_surface"] = filtered_non_card_surface
+            diagnostics["recognized"].append(report)
+        full_cards_finished = time.perf_counter()
 
         fan_results, fan_diagnostics, fan_debug = self._detect_fan_indices(
-            frame, green_bounds_full, []
+            frame, green_bounds_full, [], executor=executor
         )
         diagnostics["fan_index"] = fan_diagnostics
         debug_masks.update(fan_debug)
@@ -764,6 +957,14 @@ class ScreenCardDetector:
                 "fan_angle_degrees": fan_item["angle_degrees"],
             })
 
+        fan_finished = time.perf_counter()
+        diagnostics["timings_ms"] = {
+            "preprocess": round((preprocess_finished - analysis_started) * 1000.0, 2),
+            "contours_and_dedup": round((contours_finished - preprocess_finished) * 1000.0, 2),
+            "full_cards": round((full_cards_finished - contours_finished) * 1000.0, 2),
+            "fan_and_merge": round((fan_finished - full_cards_finished) * 1000.0, 2),
+            "total": round((fan_finished - analysis_started) * 1000.0, 2),
+        }
         results = merged_results
         diagnostics["detections"] = len(results)
         results.sort(key=lambda item: (item.bbox[0], item.bbox[1]))
