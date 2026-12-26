@@ -792,6 +792,7 @@ class ScreenCardDetector:
         suit_candidate_indices: set[int] = set()
         edge_pairs_tested = 0
         edge_pairs_rejected = 0
+        edge_validation_fallbacks = 0
         # The exposed-edge filter is calibrated for native desktop captures.
         # Small synthetic/test frames do not preserve enough pixels around the
         # rotated card borders to make this test meaningful.
@@ -978,8 +979,21 @@ class ScreenCardDetector:
                         if not has_exposed_index_edge(
                             rank_component, suit_component, dx, dy, distance
                         ):
-                            edge_pairs_rejected += 1
-                            continue
+                            # The outermost card can be cut off/overlapped so
+                            # neither glyph has a clean felt sample outside its
+                            # index edge. Permit only a tight far-right pair
+                            # when the rank/suit gap is still on white paper.
+                            right_edge_pair = (
+                                rank_component["center"][0] >= width * 0.50
+                                and suit_component["center"][0] >= width * 0.50
+                                and 30.0 <= distance <= 66.0
+                                and 6.0 <= horizontal_gap <= 24.0
+                                and paper_bridge_ratio >= 0.60
+                            )
+                            if not right_edge_pair:
+                                edge_pairs_rejected += 1
+                                continue
+                            edge_validation_fallbacks += 1
 
                     # Prefer the usual printed index spacing and a modest tilt,
                     # but retain a broad angle range for the outer cards in a fan.
@@ -1329,6 +1343,7 @@ class ScreenCardDetector:
             "index_edge_validation_enabled": edge_validation_enabled,
             "index_edge_pairs_tested": edge_pairs_tested,
             "index_edge_pairs_rejected": edge_pairs_rejected,
+            "index_edge_fallbacks": edge_validation_fallbacks,
             "search_region_pixels": int((right - left) * (bottom - top)),
             "components": len(components),
             "rank_role_components": len(rank_candidate_indices),
