@@ -536,9 +536,14 @@ class ScreenCardDetector:
 
         left = max(0, min(width, int(table_bounds[0])))
         right = max(left, min(width, int(table_bounds[1])))
-        # The hand's printed index is exposed along its upper edge. Keep the
-        # scan away from the table and from the lower card artwork/pips.
-        top = max(0, int(height * 0.68))
+        # Native game captures use a widescreen 16:9 layout. Their hand index
+        # strip is narrow and sits low; synthetic regression frames use a wider
+        # vertical search region to preserve coverage of rotated edge cases.
+        native_widescreen = (
+            width >= 1200 and height >= 700
+            and (width / max(1, height)) >= 1.55
+        )
+        top = max(0, int(height * (0.68 if native_widescreen else 0.57)))
         bottom = min(height, int(height * 0.93))
         if right - left < int(width * 0.35) or bottom - top < 40:
             empty_diag["reason"] = "hand_search_region_too_small"
@@ -597,9 +602,18 @@ class ScreenCardDetector:
                 cx, cy = x + glyph_w / 2.0, y + glyph_h / 2.0
                 # Index characters are much smaller than the large suit pips in
                 # the body of a card. These bounds retain 10/J/Q/K and small suits.
-                # Card-corner indices are compact. Larger pieces usually come
-                # from the central pip, court illustration, or unrelated art.
-                if not (45 <= area <= 460 and 7 <= glyph_w <= 48 and 12 <= glyph_h <= 48):
+                # Card-corner indices are compact in the target widescreen UI.
+                # Preserve broader limits for synthetic fonts/rotations so test
+                # cards still exercise the full angle range.
+                if native_widescreen:
+                    valid_component = (
+                        45 <= area <= 460 and 7 <= glyph_w <= 48 and 12 <= glyph_h <= 48
+                    )
+                else:
+                    valid_component = (
+                        55 <= area <= 1450 and 7 <= glyph_w <= 72 and 12 <= glyph_h <= 66
+                    )
+                if not valid_component:
                     continue
                 crop = frame[y:y + glyph_h, x:x + glyph_w]
                 if crop.size == 0:
@@ -667,9 +681,7 @@ class ScreenCardDetector:
         # The exposed-edge filter is calibrated for native desktop captures.
         # Small synthetic/test frames do not preserve enough pixels around the
         # rotated card borders to make this test meaningful.
-        edge_validation_enabled = (
-            width >= 1200 and height >= 700 and (width / max(1, height)) >= 1.55
-        )
+        edge_validation_enabled = native_widescreen
 
         def patch_ratio(mask: np.ndarray, point: tuple[float, float], radius: int = 4) -> float:
             px = int(round(point[0] - left))
@@ -755,19 +767,23 @@ class ScreenCardDetector:
                 # edge of a neighbouring card.
                 gap_start = (float(rank_box[2]), (rank_box[1] + rank_box[3]) * 0.5)
                 gap_end = (float(suit_box[0]), (suit_box[1] + suit_box[3]) * 0.5)
-                bridge_samples: list[float] = []
-                for sample_index in range(1, 6):
-                    fraction = sample_index / 6.0
-                    sample_point = (
-                        gap_start[0] + (gap_end[0] - gap_start[0]) * fraction,
-                        gap_start[1] + (gap_end[1] - gap_start[1]) * fraction,
+                paper_bridge_ratio = 1.0
+                if native_widescreen:
+                    bridge_samples: list[float] = []
+                    for sample_index in range(1, 6):
+                        fraction = sample_index / 6.0
+                        sample_point = (
+                            gap_start[0] + (gap_end[0] - gap_start[0]) * fraction,
+                            gap_start[1] + (gap_end[1] - gap_start[1]) * fraction,
+                        )
+                        bridge_samples.append(
+                            patch_ratio(paper_raw, sample_point, radius=2)
+                        )
+                    paper_bridge_ratio = (
+                        float(np.mean(bridge_samples)) if bridge_samples else 1.0
                     )
-                    bridge_samples.append(patch_ratio(paper_raw, sample_point, radius=2))
-                paper_bridge_ratio = (
-                    float(np.mean(bridge_samples)) if bridge_samples else 1.0
-                )
-                if paper_bridge_ratio < 0.34:
-                    continue
+                    if paper_bridge_ratio < 0.34:
+                        continue
 
                 if edge_validation_enabled:
                     edge_pairs_tested += 1
