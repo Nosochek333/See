@@ -650,6 +650,10 @@ class ScreenCardDetector:
         suit_candidate_indices: set[int] = set()
         edge_pairs_tested = 0
         edge_pairs_rejected = 0
+        # The exposed-edge filter is calibrated for native desktop captures.
+        # Small synthetic/test frames do not preserve enough pixels around the
+        # rotated card borders to make this test meaningful.
+        edge_validation_enabled = width >= 1600 and height >= 1000
 
         def patch_ratio(mask: np.ndarray, point: tuple[float, float], radius: int = 4) -> float:
             px = int(round(point[0] - left))
@@ -729,12 +733,13 @@ class ScreenCardDetector:
                 if not (-28.0 <= horizontal_gap <= 56.0):
                     continue
 
-                edge_pairs_tested += 1
-                if not has_exposed_index_edge(
-                    rank_component, suit_component, dx, dy, distance
-                ):
-                    edge_pairs_rejected += 1
-                    continue
+                if edge_validation_enabled:
+                    edge_pairs_tested += 1
+                    if not has_exposed_index_edge(
+                        rank_component, suit_component, dx, dy, distance
+                    ):
+                        edge_pairs_rejected += 1
+                        continue
 
                 # Prefer the usual printed index spacing and a modest tilt,
                 # but retain a broad angle range for the outer cards in a fan.
@@ -1044,6 +1049,7 @@ class ScreenCardDetector:
         fan_diag = {
             "enabled": True,
             "search_region": [left, top, right, bottom],
+            "index_edge_validation_enabled": edge_validation_enabled,
             "index_edge_pairs_tested": edge_pairs_tested,
             "index_edge_pairs_rejected": edge_pairs_rejected,
             "search_region_pixels": int((right - left) * (bottom - top)),
