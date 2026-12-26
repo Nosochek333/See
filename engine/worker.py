@@ -59,7 +59,7 @@ class CaptureWorker(threading.Thread):
             getattr(detector, "config", None), "recognition_workers", None
         )
         logical_cpus = os.cpu_count() or 8
-        default_workers = max(1, min(12, logical_cpus // 2))
+        default_workers = max(1, min(16, logical_cpus))
         self.recognition_workers = max(
             1, min(16, int(configured_workers or default_workers))
         )
@@ -199,11 +199,16 @@ class CaptureWorker(threading.Thread):
         fan = diag.get("fan_index", {})
         if fan:
             logger.info(
-                "Веер: компонентов=%s; пар=%s; найдено=%s; отброшено=%s; классификация=%.1f мс",
+                "Веер: компонентов=%s; роли ранг/масть/двойная=%s/%s/%s; "
+                "пар=%s; найдено=%s; отброшено=%s; поворотов=%s; классификация=%.1f мс",
                 fan.get("components", 0),
+                fan.get("rank_role_components", 0),
+                fan.get("suit_role_components", 0),
+                fan.get("dual_role_components", 0),
                 fan.get("pair_candidates", 0),
                 fan.get("accepted", 0),
                 fan.get("rejected", 0),
+                fan.get("rotation_retries", 0),
                 float(fan.get("classification_ms", 0.0)),
             )
 

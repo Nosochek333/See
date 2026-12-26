@@ -119,14 +119,47 @@ class VisionTests(unittest.TestCase):
         draw.text((12, 4), "A", font=font, fill=(205, 15, 15))
         crop = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
 
+        feature = self.bank._feature(crop)
+        expected_rank = GlyphTemplateBank._best_match(feature, self.bank.rank_matrix)
+        expected_suit = GlyphTemplateBank._best_match(
+            feature, self.bank.suit_matrix, allowed={"H", "D"}
+        )
         combined_rank, combined_suit = self.bank.classify_both(
             crop, allowed_suits={"H", "D"}
         )
-        self.assertEqual(combined_rank, self.bank.classify_rank(crop))
+        self.assertEqual(combined_rank, expected_rank)
+        self.assertEqual(combined_suit, expected_suit)
+        self.assertEqual(self.bank.classify_rank(crop), expected_rank)
         self.assertEqual(
-            combined_suit,
-            self.bank.classify_suit(crop, allowed={"H", "D"}),
+            self.bank.classify_suit(crop, allowed={"H", "D"}), expected_suit
         )
+
+    def test_batched_feature_classification_matches_scalar_reference(self):
+        fonts = self.bank.discover_fonts(limit=1)
+        self.assertTrue(fonts)
+        font = ImageFont.truetype(str(fonts[0]), 44)
+        image = Image.new("RGB", (110, 110), (255, 255, 255))
+        draw = ImageDraw.Draw(image)
+        draw.text((12, 4), "A", font=font, fill=(205, 15, 15))
+        crop = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
+
+        features = self.bank.extract_features([crop, crop, crop])
+        actual = self.bank.classify_features(
+            features,
+            ["rank", "suit", "both"],
+            [None, {"H", "D"}, {"H", "D"}],
+        )
+        expected_rank = GlyphTemplateBank._best_match(
+            features[0], self.bank.rank_matrix
+        )
+        expected_suit = GlyphTemplateBank._best_match(
+            features[0], self.bank.suit_matrix, allowed={"H", "D"}
+        )
+        self.assertEqual(actual[0][0], expected_rank)
+        self.assertEqual(actual[0][1], ("?", 0.0))
+        self.assertEqual(actual[1][0], ("?", 0.0))
+        self.assertEqual(actual[1][1], expected_suit)
+        self.assertEqual(actual[2], (expected_rank, expected_suit))
 
     def test_parallel_analysis_matches_serial_analysis(self):
         frame = self._make_card_frame(rank="10", suit="♥", angle=-17)
@@ -183,6 +216,8 @@ class VisionTests(unittest.TestCase):
         })
         self.assertEqual(len(found), 6)
         self.assertEqual(fan_diag["accepted"], 6)
+        self.assertGreaterEqual(fan_diag["rank_role_components"], 6)
+        self.assertGreaterEqual(fan_diag["suit_role_components"], 6)
         self.assertIn("fan_components", masks)
         self.assertTrue(all(item.confidence >= 0.60 for item in found))
 

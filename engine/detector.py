@@ -256,6 +256,8 @@ class ScreenCardDetector:
         height, width = frame.shape[:2]
         empty_diag = {
             "enabled": bool(table_bounds), "components": 0, "pair_candidates": 0,
+            "rank_role_components": 0, "suit_role_components": 0,
+            "dual_role_components": 0, "rotation_retries": 0,
             "accepted": 0, "rejected": 0, "candidates": [],
             "reason": None if table_bounds else "green_table_not_detected",
         }
@@ -319,9 +321,10 @@ class ScreenCardDetector:
                     "crop": crop,
                 })
 
-        # Components that cannot geometrically pair with any same-colour
-        # component to their right are noise. Do not spend HOG passes on them.
-        pairable_indices: set[int] = set()
+        # A geometric pair always has its rank on the left and suit on the right.
+        # Record the roles first so most glyphs are classified only once.
+        rank_candidate_indices: set[int] = set()
+        suit_candidate_indices: set[int] = set()
         for first_index, first in enumerate(raw_components):
             fx, fy = first["center"]
             for second_index, second in enumerate(raw_components):
@@ -330,34 +333,88 @@ class ScreenCardDetector:
                 sx, sy = second["center"]
                 dx, dy = sx - fx, abs(sy - fy)
                 if 25.0 <= dx <= 88.0 and dy <= 30.0:
-                    pairable_indices.add(first_index)
-                    pairable_indices.add(second_index)
+                    rank_candidate_indices.add(first_index)
+                    suit_candidate_indices.add(second_index)
 
+        pairable_indices = rank_candidate_indices | suit_candidate_indices
         raw_components = [
-            item for index, item in enumerate(raw_components)
+            {
+                **item,
+                "role": (
+                    "both" if index in rank_candidate_indices and index in suit_candidate_indices
+                    else "rank" if index in rank_candidate_indices
+                    else "suit"
+                ),
+            }
+            for index, item in enumerate(raw_components)
             if index in pairable_indices
         ]
 
-        def classify_component(raw: dict[str, Any]) -> dict[str, Any]:
-            allowed = {"H", "D"} if raw["color"] == "red" else {"S", "C"}
-            rank, rank_conf, suit, suit_conf = self._classify_fan_glyph_pair(
-                raw["crop"], allowed
-            )
-            return {
-                **raw,
-                "rank": rank,
-                "rank_confidence": rank_conf,
-                "suit": suit,
-                "suit_confidence": suit_conf,
-            }
-
         classification_started = time.perf_counter()
-        if executor is not None and len(raw_components) > 1:
-            classified_components = list(executor.map(classify_component, raw_components))
-        else:
-            classified_components = [classify_component(item) for item in raw_components]
-        classification_ms = (time.perf_counter() - classification_started) * 1000.0
+        templates = self.recognizer.templates
+        roles = [item["role"] for item in raw_components]
+        allowed_suits = [
+            {"H", "D"} if item["color"] == "red" else {"S", "C"}
+            for item in raw_components
+        ]
+        base_features = templates.extract_features(
+            [item["crop"] for item in raw_components], executor=executor
+        )
+        classified_results = templates.classify_features(
+            base_features, roles, allowed_suits
+        )
 
+        # Only ambiguous role-specific predictions get the two existing angle
+        # retries. All retries are evaluated as one batch rather than as many
+        # tiny per-glyph matrix operations.
+        rotation_jobs: list[tuple[int, float]] = []
+        for index, (rank_result, suit_result) in enumerate(classified_results):
+            role = roles[index]
+            confidence = (
+                min(rank_result[1], suit_result[1]) if role == "both"
+                else rank_result[1] if role == "rank"
+                else suit_result[1]
+            )
+            if confidence < 0.76:
+                rotation_jobs.extend(((index, -18.0), (index, 18.0)))
+
+        if rotation_jobs:
+            rotated_crops = [
+                self._rotate_glyph(raw_components[index]["crop"], angle)
+                for index, angle in rotation_jobs
+            ]
+            rotated_features = templates.extract_features(
+                rotated_crops, executor=executor
+            )
+            rotated_roles = [roles[index] for index, _angle in rotation_jobs]
+            rotated_allowed = [allowed_suits[index] for index, _angle in rotation_jobs]
+            rotated_results = templates.classify_features(
+                rotated_features, rotated_roles, rotated_allowed
+            )
+            for (index, _angle), (rotated_rank, rotated_suit) in zip(
+                rotation_jobs, rotated_results
+            ):
+                current_rank, current_suit = classified_results[index]
+                role = roles[index]
+                if role in {"rank", "both"} and rotated_rank[1] > current_rank[1]:
+                    current_rank = rotated_rank
+                if role in {"suit", "both"} and rotated_suit[1] > current_suit[1]:
+                    current_suit = rotated_suit
+                classified_results[index] = (current_rank, current_suit)
+
+        classification_ms = (time.perf_counter() - classification_started) * 1000.0
+        classified_components = [
+            {
+                **raw,
+                "rank": pair[0][0],
+                "rank_confidence": pair[0][1],
+                "suit": pair[1][0],
+                "suit_confidence": pair[1][1],
+            }
+            for raw, pair in zip(raw_components, classified_results)
+        ]
+
+        role_counts = Counter(roles)
         components: list[dict[str, Any]] = [];
         for component_counter, comp in enumerate(classified_components, start=1):
             comp["id"] = component_counter
@@ -495,6 +552,10 @@ class ScreenCardDetector:
             "enabled": True,
             "search_region": [left, top, right, bottom],
             "components": len(components),
+            "rank_role_components": role_counts.get("rank", 0) + role_counts.get("both", 0),
+            "suit_role_components": role_counts.get("suit", 0) + role_counts.get("both", 0),
+            "dual_role_components": role_counts.get("both", 0),
+            "rotation_retries": len(rotation_jobs),
             "classification_ms": round(classification_ms, 2),
             "pair_candidates": len(pair_options),
             "accepted": len(fan_detections),

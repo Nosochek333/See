@@ -10,7 +10,7 @@ def _default_recognition_workers() -> int:
     # Ryzen 5 5500 has 6 physical cores / 12 logical threads. Prefer physical
     # cores by default and cap the pool to avoid excessive context switching.
     logical = os.cpu_count() or 8
-    return max(1, min(12, logical // 2))
+    return max(1, min(16, logical))
 
 
 @dataclass(frozen=True)
@@ -21,7 +21,7 @@ class VisionConfig:
     min_card_area: int = 1800
     max_candidates: int = 32
     min_confidence: float = 0.60
-    recognition_workers: int = 6
+    recognition_workers: int = _default_recognition_workers()
     show_confidence: bool = True
     show_boxes: bool = True
     debug_directory: str = "debug"

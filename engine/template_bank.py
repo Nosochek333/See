@@ -328,12 +328,44 @@ class GlyphTemplateBank:
                 if feature is not None:
                     self.suit_features[suit].append(feature)
 
+    @staticmethod
+    def _pack_bank(
+        banks: dict[str, np.ndarray],
+    ) -> tuple[tuple[str, ...], np.ndarray, np.ndarray]:
+        """Flatten per-class template matrices for one batched matrix multiply."""
+        labels: list[str] = []
+        offsets: list[int] = []
+        chunks: list[np.ndarray] = []
+        cursor = 0
+        for label, values in banks.items():
+            matrix = np.asarray(values, dtype=np.float32)
+            if matrix.ndim != 2 or matrix.shape[0] == 0:
+                continue
+            labels.append(label)
+            offsets.append(cursor)
+            chunks.append(matrix)
+            cursor += int(matrix.shape[0])
+
+        if not chunks:
+            return (), np.empty(0, dtype=np.intp), np.empty((0, 0), dtype=np.float32)
+        flattened = np.ascontiguousarray(np.concatenate(chunks, axis=0), dtype=np.float32)
+        return tuple(labels), np.asarray(offsets, dtype=np.intp), flattened
+
     def _normalize_banks(self) -> None:
-        self.rank_matrix = {key: np.stack(values) for key, values in self.rank_features.items() if values}
-        self.suit_matrix = {key: np.stack(values) for key, values in self.suit_features.items() if values}
+        self.rank_matrix = {
+            key: np.ascontiguousarray(np.stack(values), dtype=np.float32)
+            for key, values in self.rank_features.items() if values
+        }
+        self.suit_matrix = {
+            key: np.ascontiguousarray(np.stack(values), dtype=np.float32)
+            for key, values in self.suit_features.items() if values
+        }
+        self.rank_labels, self.rank_offsets, self.rank_flat_matrix = self._pack_bank(self.rank_matrix)
+        self.suit_labels, self.suit_offsets, self.suit_flat_matrix = self._pack_bank(self.suit_matrix)
 
     @staticmethod
     def _best_match(feature: np.ndarray | None, banks: dict[str, np.ndarray], allowed: set[str] | None = None) -> tuple[str, float]:
+        """Reference scalar matcher retained for compatibility and regression tests."""
         if feature is None or not banks:
             return "?", 0.0
         scores: list[tuple[str, float]] = []
@@ -347,27 +379,115 @@ class GlyphTemplateBank:
             return "?", 0.0
         best_label, best_score = scores[0]
         second = scores[1][1] if len(scores) > 1 else 0.0
-        # Convert the raw cosine score into a conservative confidence. The margin
-        # discourages a confident label when multiple classes look almost identical.
         confidence = max(0.0, min(1.0, (best_score - 0.18) / 0.72))
         margin = max(0.0, min(1.0, (best_score - second + 0.035) / 0.18))
         return best_label, confidence * (0.72 + 0.28 * margin)
 
+    @staticmethod
+    def _result_from_scores(
+        labels: tuple[str, ...], scores: np.ndarray, allowed: set[str] | None = None
+    ) -> tuple[str, float]:
+        ranked = [
+            (label, float(score))
+            for label, score in zip(labels, scores)
+            if allowed is None or label in allowed
+        ]
+        ranked.sort(key=lambda pair: pair[1], reverse=True)
+        if not ranked:
+            return "?", 0.0
+        best_label, best_score = ranked[0]
+        second = ranked[1][1] if len(ranked) > 1 else 0.0
+        confidence = max(0.0, min(1.0, (best_score - 0.18) / 0.72))
+        margin = max(0.0, min(1.0, (best_score - second + 0.035) / 0.18))
+        return best_label, confidence * (0.72 + 0.28 * margin)
+
+    def extract_features(self, images, executor=None) -> list[np.ndarray | None]:
+        """Extract HOG features; independent glyphs may be prepared in parallel."""
+        images = list(images)
+        if executor is not None and len(images) > 1:
+            return list(executor.map(self._feature, images))
+        return [self._feature(image) for image in images]
+
+    def classify_features(
+        self,
+        features: list[np.ndarray | None],
+        roles: list[str],
+        allowed_suits: list[set[str] | None] | None = None,
+    ) -> list[tuple[tuple[str, float], tuple[str, float]]]:
+        """Classify many already-extracted glyphs with one matrix multiply per role."""
+        if len(features) != len(roles):
+            raise ValueError("features and roles must have equal lengths")
+        if allowed_suits is None:
+            allowed_suits = [None] * len(features)
+        elif len(allowed_suits) != len(features):
+            raise ValueError("allowed_suits and features must have equal lengths")
+
+        valid_roles = {"rank", "suit", "both"}
+        if any(role not in valid_roles for role in roles):
+            raise ValueError("role must be 'rank', 'suit', or 'both'")
+
+        results: list[list[tuple[str, float]]] = [
+            [("?", 0.0), ("?", 0.0)] for _ in features
+        ]
+
+        rank_indices = [
+            index for index, (feature, role) in enumerate(zip(features, roles))
+            if feature is not None and role in {"rank", "both"}
+        ]
+        if rank_indices:
+            rank_batch = np.ascontiguousarray(
+                np.stack([features[index] for index in rank_indices]), dtype=np.float32
+            )
+            similarities = rank_batch @ self.rank_flat_matrix.T
+            class_scores = np.maximum.reduceat(similarities, self.rank_offsets, axis=1)
+            for row, index in enumerate(rank_indices):
+                results[index][0] = self._result_from_scores(
+                    self.rank_labels, class_scores[row]
+                )
+
+        suit_indices = [
+            index for index, (feature, role) in enumerate(zip(features, roles))
+            if feature is not None and role in {"suit", "both"}
+        ]
+        if suit_indices:
+            suit_batch = np.ascontiguousarray(
+                np.stack([features[index] for index in suit_indices]), dtype=np.float32
+            )
+            similarities = suit_batch @ self.suit_flat_matrix.T
+            class_scores = np.maximum.reduceat(similarities, self.suit_offsets, axis=1)
+            for row, index in enumerate(suit_indices):
+                results[index][1] = self._result_from_scores(
+                    self.suit_labels, class_scores[row], allowed=allowed_suits[index]
+                )
+
+        return [(item[0], item[1]) for item in results]
+
+    def classify_many(
+        self,
+        images,
+        roles: list[str],
+        allowed_suits: list[set[str] | None] | None = None,
+        executor=None,
+    ) -> list[tuple[tuple[str, float], tuple[str, float]]]:
+        """Extract and classify a group of glyphs while batching template comparisons."""
+        features = self.extract_features(images, executor=executor)
+        return self.classify_features(features, roles, allowed_suits)
+
     def classify_rank(self, image: np.ndarray) -> tuple[str, float]:
-        return self._best_match(self._feature(image), self.rank_matrix)
+        feature = self._feature(image)
+        return self.classify_features([feature], ["rank"])[0][0]
 
     def classify_suit(self, image: np.ndarray, allowed: set[str] | None = None) -> tuple[str, float]:
-        return self._best_match(self._feature(image), self.suit_matrix, allowed=allowed)
+        feature = self._feature(image)
+        return self.classify_features([feature], ["suit"], [allowed])[0][1]
 
     def classify_both(
         self, image: np.ndarray, allowed_suits: set[str] | None = None
     ) -> tuple[tuple[str, float], tuple[str, float]]:
-        """Classify rank and suit from one shared HOG feature vector."""
         feature = self._feature(image)
-        return (
-            self._best_match(feature, self.rank_matrix),
-            self._best_match(feature, self.suit_matrix, allowed=allowed_suits),
-        )
+        return self.classify_features(
+            [feature], ["both"], [allowed_suits]
+        )[0]
 
     def diagnostics(self) -> dict[str, int]:
         return {
