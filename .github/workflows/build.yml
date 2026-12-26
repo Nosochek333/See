@@ -3,7 +3,7 @@ name: Проверка и сборка Card Screen Vision
 on:
   push:
     branches:
-      - vision-v0.2.0-optimized
+      - vision-v0.2.0-release
   workflow_dispatch:
 
 permissions:
