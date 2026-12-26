@@ -1399,6 +1399,16 @@ class ScreenCardDetector:
                 for index, item in enumerate(raw_components)
                 if index in pairable_indices
             ],
+            "raw_components_debug": [
+                {
+                    "id": index + 1,
+                    "color": item["color"],
+                    "bbox": list(item["bbox"]),
+                    "area": int(item["area"]),
+                    "fragment_kind": item.get("fragment_kind", "connected_component"),
+                }
+                for index, item in enumerate(raw_components)
+            ],
             "hypotheses": [
                 {
                     "rank_component_id": int(item["rank_index"] + 1),
