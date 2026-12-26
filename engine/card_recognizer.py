@@ -1,0 +1,202 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+
+from .template_bank import GlyphTemplateBank
+
+
+@dataclass(frozen=True)
+class CardRecognition:
+    rank: str
+    suit: str
+    confidence: float
+    rank_confidence: float
+    suit_confidence: float
+    orientation: int
+
+
+class CardRecognizer:
+    """Recognize a standard playing-card corner after the card is rectified."""
+
+    def __init__(self, templates: GlyphTemplateBank) -> None:
+        self.templates = templates
+
+    @staticmethod
+    def _component_group_crop(corner: np.ndarray, split_y: float, top_group: bool) -> np.ndarray | None:
+        """Separate the rank row and suit pip by connected-component vertical position.
+
+        This avoids mixing the descender of J/Q with the suit icon below it.
+        It also keeps both components of the rank "10" together.
+        """
+        if corner is None or corner.size == 0:
+            return None
+        gray = cv2.cvtColor(corner, cv2.COLOR_BGR2GRAY) if corner.ndim == 3 else corner
+        gray = cv2.GaussianBlur(gray, (3, 3), 0)
+        _, mask = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+        count, labels, stats, centers = cv2.connectedComponentsWithStats(mask, 8)
+        selected: list[int] = []
+        for idx in range(1, count):
+            x, y, w, h, area = stats[idx]
+            if area < 4 or w < 1 or h < 2:
+                continue
+            # Ignore card-border fragments: they touch the crop boundary and
+            # otherwise connect the whole corner into one giant component.
+            if x <= 1 or y <= 1 or x + w >= corner.shape[1] - 1 or y + h >= corner.shape[0] - 1:
+                continue
+            if area > corner.shape[0] * corner.shape[1] * 0.28:
+                continue
+            center_y = float(centers[idx][1])
+            if (top_group and center_y < split_y) or (not top_group and center_y >= split_y):
+                selected.append(idx)
+        if not selected:
+            return None
+        x1 = min(int(stats[i][0]) for i in selected)
+        y1 = min(int(stats[i][1]) for i in selected)
+        x2 = max(int(stats[i][0] + stats[i][2]) for i in selected)
+        y2 = max(int(stats[i][1] + stats[i][3]) for i in selected)
+        pad = 2
+        x1, y1 = max(0, x1 - pad), max(0, y1 - pad)
+        x2, y2 = min(corner.shape[1], x2 + pad), min(corner.shape[0], y2 + pad)
+        return corner[y1:y2, x1:x2]
+
+    @staticmethod
+    def _red_ratio(image: np.ndarray) -> float:
+        if image.size == 0:
+            return 0.0
+        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+        h, s, v = cv2.split(hsv)
+        red = (((h <= 12) | (h >= 168)) & (s >= 55) & (v >= 65) & (v <= 252))
+        dark = (v <= 175) & (s <= 90)
+        ink = red | dark
+        total = int(np.count_nonzero(ink))
+        if total == 0:
+            return 0.5
+        return float(np.count_nonzero(red)) / total
+
+    @staticmethod
+    def _isolated_components_crop(image: np.ndarray, border: int = 5) -> np.ndarray | None:
+        """Crop printed corner symbols while ignoring the card's outer frame.
+
+        Some web games put the rank in the upper-left corner and the suit in the
+        upper-right corner. The old extractor treated both symbols as a vertical
+        stack, and the card frame often connected the glyph to the crop border.
+        Removing a narrow mask border separates the printed symbol from that frame.
+        """
+        if image is None or image.size == 0:
+            return None
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+        gray = cv2.GaussianBlur(gray, (3, 3), 0)
+        _, mask = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+        edge = max(1, min(int(border), max(1, min(mask.shape) // 5)))
+        mask[:edge, :] = 0
+        mask[-edge:, :] = 0
+        mask[:, :edge] = 0
+        mask[:, -edge:] = 0
+
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+        selected: list[int] = []
+        max_component_area = image.shape[0] * image.shape[1] * 0.45
+        for index in range(1, count):
+            x, y, width, height, area = stats[index]
+            if area < 4 or width < 2 or height < 2 or area > max_component_area:
+                continue
+            selected.append(index)
+        if not selected:
+            return None
+
+        x1 = min(int(stats[index][0]) for index in selected)
+        y1 = min(int(stats[index][1]) for index in selected)
+        x2 = max(int(stats[index][0] + stats[index][2]) for index in selected)
+        y2 = max(int(stats[index][1] + stats[index][3]) for index in selected)
+        pad = 2
+        x1, y1 = max(0, x1 - pad), max(0, y1 - pad)
+        x2, y2 = min(image.shape[1], x2 + pad), min(image.shape[0], y2 + pad)
+        return image[y1:y2, x1:x2]
+
+    def _classify_suit_crop(self, crop: np.ndarray | None) -> tuple[str, float, float]:
+        if crop is None or crop.size == 0:
+            return "?", 0.0, 0.5
+        red_ratio = self._red_ratio(crop)
+        allowed_suits = {"H", "D"} if red_ratio > 0.18 else ({"S", "C"} if red_ratio < 0.025 else None)
+        suit, confidence = self.templates.classify_suit(crop, allowed=allowed_suits)
+        return suit, confidence, red_ratio
+
+    def recognize(self, card_image: np.ndarray) -> CardRecognition:
+        """Recognize corner indices in both common card-index layouts.
+
+        Newer web-game decks often put the rank in the upper-left and suit in
+        the upper-right. Traditional decks commonly stack both in the same
+        upper-left corner. Both geometries are evaluated independently so a
+        blank opposite corner cannot override a valid traditional index.
+        """
+        if card_image is None or card_image.size == 0:
+            return CardRecognition("?", "?", 0.0, 0.0, 0.0, 0)
+
+        candidates: list[CardRecognition] = []
+        for orientation in range(4):
+            oriented = np.rot90(card_image, orientation).copy()
+            oriented = cv2.resize(oriented, (200, 280), interpolation=cv2.INTER_CUBIC)
+
+            # Layout 1: rank top-left, suit top-right.
+            rank_zone = oriented[7:105, 5:92]
+            rank_crop = self._isolated_components_crop(rank_zone, border=5)
+            rank, rank_confidence = self.templates.classify_rank(rank_crop)
+            suit_zone = oriented[7:105, 108:195]
+            suit_crop = self._isolated_components_crop(suit_zone, border=5)
+            suit, suit_confidence, _red_ratio = self._classify_suit_crop(suit_crop)
+            new_confidence = float(np.sqrt(max(0.0, rank_confidence * suit_confidence)))
+            candidates.append(CardRecognition(
+                rank=rank,
+                suit=suit,
+                confidence=new_confidence,
+                rank_confidence=rank_confidence,
+                suit_confidence=suit_confidence,
+                orientation=orientation,
+            ))
+
+            # Layout 2: rank above suit in the same upper-left corner. Keep the
+            # original extraction and conservative min-confidence semantics.
+            legacy_corner = oriented[4:112, 4:76]
+            legacy_rank_crop = self._component_group_crop(
+                legacy_corner, split_y=46.0, top_group=True
+            )
+            legacy_suit_crop = self._component_group_crop(
+                legacy_corner, split_y=46.0, top_group=False
+            )
+            legacy_rank, legacy_rank_conf = self.templates.classify_rank(legacy_rank_crop)
+            legacy_suit, legacy_suit_conf, _legacy_red = self._classify_suit_crop(legacy_suit_crop)
+            candidates.append(CardRecognition(
+                rank=legacy_rank,
+                suit=legacy_suit,
+                confidence=min(legacy_rank_conf, legacy_suit_conf),
+                rank_confidence=legacy_rank_conf,
+                suit_confidence=legacy_suit_conf,
+                orientation=orientation,
+            ))
+
+        candidates.sort(key=lambda result: result.confidence, reverse=True)
+        return candidates[0] if candidates else CardRecognition("?", "?", 0.0, 0.0, 0.0, 0)
+
+
+def warp_card(frame: np.ndarray, quad: np.ndarray) -> np.ndarray | None:
+    """Perspective-correct a four-point card outline to a canonical portrait card."""
+    points = np.asarray(quad, dtype=np.float32).reshape(4, 2)
+    center = points.mean(axis=0)
+    angles = np.arctan2(points[:, 1] - center[1], points[:, 0] - center[0])
+    ordered = points[np.argsort(angles)]
+
+    # Find the shorter edge pair and make one of those edges the top edge.
+    edges = [float(np.linalg.norm(ordered[(i + 1) % 4] - ordered[i])) for i in range(4)]
+    if edges[0] > edges[1]:
+        ordered = np.roll(ordered, -1, axis=0)
+
+    width, height = 200, 280
+    target = np.array([[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]], dtype=np.float32)
+    matrix = cv2.getPerspectiveTransform(ordered.astype(np.float32), target)
+    warped = cv2.warpPerspective(frame, matrix, (width, height), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+    if warped.size == 0:
+        return None
+    return warped
