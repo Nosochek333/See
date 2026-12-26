@@ -45,6 +45,38 @@ class VisionTests(unittest.TestCase):
         self.assertAlmostEqual(width / height, 0.69, delta=0.01)
         self.assertGreater(abs(float(along[1] / max(1.0, along[0]))), 0.30)
 
+    def test_uploaded_photo_reports_candidate_trump_suit_crops(self):
+        image_path = Path(__file__).resolve().parents[1] / "screen" / "photo_2026-12-26_19-49-24.jpg"
+        self.assertTrue(image_path.is_file(), "trump reference screenshot is missing")
+        frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+        self.assertIsNotNone(frame)
+        height, width = frame.shape[:2]
+
+        crop_specs = [
+            ("narrow", 32, 56, 362, 393),
+            ("narrow_low", 32, 56, 368, 398),
+            ("wider", 28, 62, 354, 398),
+            ("suit_only", 34, 54, 368, 391),
+        ]
+        results = []
+        for name, x1, x2, y1, y2 in crop_specs:
+            crop = frame[
+                int(y1 * height / 720):int(y2 * height / 720),
+                int(x1 * width / 1280):int(x2 * width / 1280),
+            ]
+            for angle in (0, 90, 180, 270):
+                view = np.rot90(crop, angle // 90).copy()
+                suit, confidence = self.bank.classify_suit(view)
+                results.append({
+                    "crop": name,
+                    "angle": angle,
+                    "suit": suit,
+                    "confidence": round(confidence, 3),
+                })
+        results.sort(key=lambda item: item["confidence"], reverse=True)
+        print("TRUMP_CROP_CALIBRATION", results[:12])
+        self.assertTrue(results)
+
     def test_uploaded_screen_2_reports_phantom_candidates_and_trump_region(self):
         image_path = Path(__file__).resolve().parents[1] / "screen" / "2.jpg"
         self.assertTrue(image_path.is_file(), "screen/2.jpg fixture is missing")
