@@ -835,53 +835,60 @@ class ScreenCardDetector:
                     baseline_dy = float(layout_option["baseline"])
                     horizontal_gap = float(layout_option["gap"])
 
-                # Rank and suit must share the same exposed white index strip.
-                # Sample the gap between their nearest edges along the pair axis.
-                unit_x, unit_y = dx / max(1.0, distance), dy / max(1.0, distance)
-                rank_half = (
-                    abs(unit_x) * (rank_box[2] - rank_box[0])
-                    + abs(unit_y) * (rank_box[3] - rank_box[1])
-                ) * 0.5
-                suit_half = (
-                    abs(unit_x) * (suit_box[2] - suit_box[0])
-                    + abs(unit_y) * (suit_box[3] - suit_box[1])
-                ) * 0.5
-                gap_length = max(0.0, distance - rank_half - suit_half)
-                gap_start = (rx + unit_x * rank_half, ry + unit_y * rank_half)
-                gap_end = (sx - unit_x * suit_half, sy - unit_y * suit_half)
-                paper_bridge_ratio = 1.0
-                if native_widescreen and gap_length >= 3.0:
-                    bridge_samples: list[float] = []
-                    for sample_index in range(1, 6):
-                        fraction = sample_index / 6.0
-                        sample_point = (
-                            gap_start[0] + (gap_end[0] - gap_start[0]) * fraction,
-                            gap_start[1] + (gap_end[1] - gap_start[1]) * fraction,
-                        )
-                        bridge_samples.append(
-                            patch_ratio(paper_raw, sample_point, radius=2)
-                        )
-                    paper_bridge_ratio = (
-                        float(np.mean(bridge_samples)) if bridge_samples else 1.0
+                    # Rank and suit must share the same exposed white index strip.
+                    # Sample the gap between their nearest edges along the pair axis.
+                    unit_x = dx / max(1.0, distance)
+                    unit_y = dy / max(1.0, distance)
+                    rank_half = (
+                        abs(unit_x) * (rank_box[2] - rank_box[0])
+                        + abs(unit_y) * (rank_box[3] - rank_box[1])
+                    ) * 0.5
+                    suit_half = (
+                        abs(unit_x) * (suit_box[2] - suit_box[0])
+                        + abs(unit_y) * (suit_box[3] - suit_box[1])
+                    ) * 0.5
+                    gap_length = max(0.0, distance - rank_half - suit_half)
+                    gap_start = (
+                        rx + unit_x * rank_half,
+                        ry + unit_y * rank_half,
                     )
-                    if paper_bridge_ratio < 0.25:
-                        continue
+                    gap_end = (
+                        sx - unit_x * suit_half,
+                        sy - unit_y * suit_half,
+                    )
+                    paper_bridge_ratio = 1.0
+                    if native_widescreen and gap_length >= 3.0:
+                        bridge_samples: list[float] = []
+                        for sample_index in range(1, 6):
+                            fraction = sample_index / 6.0
+                            sample_point = (
+                                gap_start[0] + (gap_end[0] - gap_start[0]) * fraction,
+                                gap_start[1] + (gap_end[1] - gap_start[1]) * fraction,
+                            )
+                            bridge_samples.append(
+                                patch_ratio(paper_raw, sample_point, radius=2)
+                            )
+                        paper_bridge_ratio = (
+                            float(np.mean(bridge_samples)) if bridge_samples else 1.0
+                        )
+                        if paper_bridge_ratio < 0.25:
+                            continue
 
-                if edge_validation_enabled:
-                    edge_pairs_tested += 1
-                    if not has_exposed_index_edge(
-                        rank_component, suit_component, dx, dy, distance
-                    ):
-                        edge_pairs_rejected += 1
-                        continue
+                    if edge_validation_enabled:
+                        edge_pairs_tested += 1
+                        if not has_exposed_index_edge(
+                            rank_component, suit_component, dx, dy, distance
+                        ):
+                            edge_pairs_rejected += 1
+                            continue
 
-                # Prefer the usual printed index spacing and a modest tilt,
-                # but retain a broad angle range for the outer cards in a fan.
-                geometry_penalty = (
-                    abs(distance - 58.0) * 0.00085
-                    + abs(angle_degrees) * 0.00075
-                    + abs(horizontal_gap - 8.0) * 0.00012
-                )
+                    # Prefer the usual printed index spacing and a modest tilt,
+                    # but retain a broad angle range for the outer cards in a fan.
+                    geometry_penalty = (
+                        abs(distance - 58.0) * 0.00085
+                        + abs(angle_degrees) * 0.00075
+                        + abs(horizontal_gap - 8.0) * 0.00012
+                    )
                     geometric_by_rank.setdefault(rank_index, []).append({
                         "rank_index": rank_index,
                         "suit_index": suit_index,
