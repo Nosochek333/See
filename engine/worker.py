@@ -191,10 +191,9 @@ class CaptureWorker(threading.Thread):
 
         timings = diag.get("timings_ms", {})
         if timings:
-            mask_parts.append(
-                "этапы[мс]=" + ", ".join(
-                    f"{name}:{value:.1f}" for name, value in timings.items()
-                )
+            logger.info(
+                "Время этапов анализа [мс]: %s",
+                ", ".join(f"{name}={value:.1f}" for name, value in timings.items()),
             )
 
         fan = diag.get("fan_index", {})
