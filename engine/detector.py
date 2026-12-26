@@ -380,10 +380,12 @@ class ScreenCardDetector:
             empty_diag["reason"] = "hand_search_region_too_small"
             return [], empty_diag, {}
 
-        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+        # Crop first: the hand occupies only a small portion of the desktop.
+        # Avoid converting and thresholding the browser/sidebar and empty table.
+        roi_frame = frame[top:bottom, left:right]
+        roi_h, roi_w = roi_frame.shape[:2]
+        hsv = cv2.cvtColor(roi_frame, cv2.COLOR_BGR2HSV)
         hue, saturation, value = cv2.split(hsv)
-        roi = np.zeros((height, width), dtype=np.uint8)
-        roi[top:bottom, left:right] = 255
 
         # White paper is the support surface; the small dilation allows ink pixels
         # right at a card edge while excluding red/black page elements elsewhere.
@@ -391,7 +393,6 @@ class ScreenCardDetector:
         paper = cv2.dilate(
             paper, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)), iterations=1
         )
-        paper = cv2.bitwise_and(paper, roi)
         red_raw = (((hue <= 12) | (hue >= 168)) & (saturation >= 65) & (value >= 55)).astype(np.uint8) * 255
         black_raw = ((value <= 142) & (saturation <= 138)).astype(np.uint8) * 255
 
@@ -411,13 +412,20 @@ class ScreenCardDetector:
         for color_name, mask in color_masks.items():
             count, _labels, stats, _centers = cv2.connectedComponentsWithStats(mask, 8)
             for label_index in range(1, count):
-                x, y, glyph_w, glyph_h, area = map(int, stats[label_index])
+                x_local, y_local, glyph_w, glyph_h, area = map(int, stats[label_index])
+                # Drop components clipped by the ROI boundary: those are usually
+                # browser edges or cut-off symbols rather than a card index.
+                if (
+                    x_local <= 0 or y_local <= 0
+                    or x_local + glyph_w >= roi_w
+                    or y_local + glyph_h >= roi_h
+                ):
+                    continue
+                x, y = x_local + left, y_local + top
                 cx, cy = x + glyph_w / 2.0, y + glyph_h / 2.0
                 # Index characters are much smaller than the large suit pips in
                 # the body of a card. These bounds retain 10/J/Q/K and small suits.
                 if not (55 <= area <= 1450 and 7 <= glyph_w <= 72 and 12 <= glyph_h <= 66):
-                    continue
-                if not (top <= cy <= bottom - 8 and left <= cx <= right - 4):
                     continue
                 crop = frame[y:y + glyph_h, x:x + glyph_w]
                 if crop.size == 0:
@@ -708,16 +716,13 @@ class ScreenCardDetector:
             })
 
         pair_options.sort(key=lambda item: item["score"], reverse=True)
-        used_components: set[int] = set()
+        selected_pair_options = self._select_non_conflicting_pairs(pair_options)
         fan_detections: list[CardDetection] = []
         pair_reports: list[dict[str, Any]] = []
         rejected_pairs = 0
-        for option in pair_options:
+        for option in selected_pair_options:
             rank_comp = option["rank_comp"]
             suit_comp = option["suit_comp"]
-            if rank_comp["id"] in used_components or suit_comp["id"] in used_components:
-                rejected_pairs += 1
-                continue
 
             rank = option["rank"]
             suit = option["suit"]
@@ -731,23 +736,35 @@ class ScreenCardDetector:
             rx, ry = rank_comp["center"]
             sx, sy = suit_comp["center"]
             dx, dy = sx - rx, sy - ry
-            length = max(1.0, float(np.hypot(dx, dy)))
-            ux, uy = dx / length, dy / length
-            vx, vy = -uy, ux
             rank_box = rank_comp["bbox"]
             suit_box = suit_comp["bbox"]
+
+            # Keep the small index outline for diagnostics, but use an estimated
+            # full-card quadrilateral for the visible overlay and duplicate merge.
+            theta = np.radians(float(option["deskew_angle_degrees"]))
+            ux, uy = float(np.cos(theta)), float(np.sin(theta))
+            length = max(1.0, float(np.hypot(dx, dy)))
+            ux_pair, uy_pair = dx / length, dy / length
             along_start = -(rank_box[2] - rank_box[0]) / 2.0 - 4.0
             along_end = (suit_box[2] - suit_box[0]) / 2.0 + 4.0
             half_height = max(rank_box[3] - rank_box[1], suit_box[3] - suit_box[1]) * 0.62 + 5.0
-            start = np.array([rx + ux * along_start, ry + uy * along_start], dtype=np.float32)
-            end = np.array([sx + ux * along_end, sy + uy * along_end], dtype=np.float32)
-            quad_array = np.array([
-                start - np.array([vx, vy]) * half_height,
-                end - np.array([vx, vy]) * half_height,
-                end + np.array([vx, vy]) * half_height,
-                start + np.array([vx, vy]) * half_height,
+            index_start = np.array([rx + ux_pair * along_start, ry + uy_pair * along_start], dtype=np.float32)
+            index_end = np.array([sx + ux_pair * along_end, sy + uy_pair * along_end], dtype=np.float32)
+            index_down = np.asarray([-uy_pair, ux_pair], dtype=np.float32)
+            index_quad = np.array([
+                index_start - index_down * half_height,
+                index_end - index_down * half_height,
+                index_end + index_down * half_height,
+                index_start + index_down * half_height,
             ], dtype=np.float32)
-            bbox = self._quad_bbox(quad_array)
+            card_quad = self._fan_card_quad(
+                rank_box, suit_box, float(option["deskew_angle_degrees"])
+            )
+            card_bbox = self._quad_bbox(card_quad)
+            index_bbox = self._quad_bbox(index_quad)
+            card_quad_tuple = tuple((int(round(x)), int(round(y))) for x, y in card_quad)
+            index_quad_tuple = tuple((int(round(x)), int(round(y))) for x, y in index_quad)
+            anchor = ((rx + sx) / 2.0, (ry + sy) / 2.0)
 
             pair_reports.append({
                 "rank": rank, "suit": suit,
@@ -755,7 +772,10 @@ class ScreenCardDetector:
                 "rank_confidence": round(rank_conf, 4),
                 "suit_confidence": round(suit_conf, 4),
                 "rank_bbox": list(rank_box), "suit_bbox": list(suit_box),
-                "bbox": [int(v) for v in bbox],
+                "bbox": [int(v) for v in card_bbox],
+                "index_bbox": [int(v) for v in index_bbox],
+                "index_quad": [list(point) for point in index_quad_tuple],
+                "card_quad": [list(point) for point in card_quad_tuple],
                 "angle_degrees": round(float(option["angle_degrees"]), 2),
                 "center_angle_degrees": round(float(option.get("center_angle_degrees", 0.0)), 2),
                 "baseline_dy": round(float(option.get("baseline_dy", 0.0)), 2),
@@ -766,27 +786,30 @@ class ScreenCardDetector:
                 "pair_score": round(float(option["score"]), 4),
             })
 
-            used_components.add(rank_comp["id"])
-            used_components.add(suit_comp["id"])
-
-            quad = tuple((int(round(x)), int(round(y))) for x, y in quad_array)
             fan_detections.append(CardDetection(
                 rank=rank,
                 suit=suit,
                 confidence=confidence,
                 rank_confidence=rank_conf,
                 suit_confidence=suit_conf,
-                quad=quad,
-                bbox=bbox,
+                quad=card_quad_tuple,
+                bbox=card_bbox,
+                anchor=anchor,
             ))
+            # Green = reconstructed card footprint; cyan = observed index strip.
             cv2.polylines(
                 component_overlay,
-                [np.asarray(quad, dtype=np.int32).reshape((-1, 1, 2))],
+                [np.asarray(card_quad_tuple, dtype=np.int32).reshape((-1, 1, 2))],
                 True, (0, 255, 0), 2, cv2.LINE_AA,
+            )
+            cv2.polylines(
+                component_overlay,
+                [np.asarray(index_quad_tuple, dtype=np.int32).reshape((-1, 1, 2))],
+                True, (255, 255, 0), 1, cv2.LINE_AA,
             )
             cv2.putText(
                 component_overlay, f"{rank}{suit} {confidence:.2f}",
-                (max(0, bbox[0]), max(15, bbox[1] - 3)),
+                (max(0, card_bbox[0]), max(15, card_bbox[1] - 3)),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.42, (0, 255, 0), 1, cv2.LINE_AA,
             )
 
@@ -794,6 +817,7 @@ class ScreenCardDetector:
         fan_diag = {
             "enabled": True,
             "search_region": [left, top, right, bottom],
+            "search_region_pixels": int((right - left) * (bottom - top)),
             "components": len(components),
             "rank_role_components": len(rank_candidate_indices),
             "suit_role_components": len(suit_candidate_indices),
@@ -803,6 +827,8 @@ class ScreenCardDetector:
             "rotation_retries": len(rotation_jobs),
             "classification_ms": round(classification_ms, 2),
             "pair_candidates": len(pair_options),
+            "selected_pairs": len(selected_pair_options),
+            "matching_strategy": "maximum_weight_conflict_free",
             "accepted": len(fan_detections),
             "rejected": rejected_pairs,
             "components_debug": [
@@ -1148,7 +1174,7 @@ class ScreenCardDetector:
         fan_replaced = 0
         fan_duplicates = 0
         for fan_item in fan_results:
-            center = (
+            center = fan_item.anchor or (
                 (fan_item.bbox[0] + fan_item.bbox[2]) / 2.0,
                 (fan_item.bbox[1] + fan_item.bbox[3]) / 2.0,
             )
@@ -1179,6 +1205,7 @@ class ScreenCardDetector:
                         rank_confidence=fan_item.rank_confidence,
                         suit_confidence=fan_item.suit_confidence,
                         quad=old.quad, bbox=old.bbox,
+                        anchor=fan_item.anchor,
                     )
                     fan_replaced += 1
                     fan_item_status = "replaced_weaker_full_card"
