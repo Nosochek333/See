@@ -697,6 +697,37 @@ class ScreenCardDetector:
             "pair_candidates": len(pair_options),
             "accepted": len(fan_detections),
             "rejected": rejected_pairs,
+            "components_debug": [
+                {
+                    "id": index + 1,
+                    "color": item["color"],
+                    "bbox": list(item["bbox"]),
+                    "area": int(item["area"]),
+                }
+                for index, item in enumerate(raw_components)
+                if index in pairable_indices
+            ],
+            "hypotheses": [
+                {
+                    "rank_component_id": int(item["rank_index"] + 1),
+                    "suit_component_id": int(item["suit_index"] + 1),
+                    "rank": item["rank_result"][0],
+                    "rank_confidence": round(float(item["rank_result"][1]), 4),
+                    "suit": item["suit_result"][0],
+                    "suit_confidence": round(float(item["suit_result"][1]), 4),
+                    "center_angle_degrees": round(float(item["center_angle_degrees"]), 2),
+                    "baseline_angle_degrees": round(float(item["angle_degrees"]), 2),
+                    "deskew_angle_degrees": round(float(item["deskew_angle_degrees"]), 2),
+                    "distance": round(float(item["distance"]), 2),
+                    "horizontal_gap": round(float(item["horizontal_gap"]), 2),
+                    "eligible": any(
+                        option["rank_comp"]["id"] == item["rank_index"] + 1
+                        and option["suit_comp"]["id"] == item["suit_index"] + 1
+                        for option in pair_options
+                    ),
+                }
+                for item in pair_predictions[:128]
+            ],
             "candidates": pair_reports,
         }
         return fan_detections, fan_diag, debug_masks
