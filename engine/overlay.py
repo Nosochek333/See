@@ -132,6 +132,8 @@ class OverlayApp:
         self._key_states: dict[int, bool] = {}
         self._last_error = ""
         self._geometry_set = False
+        self._dirty = True
+        self._last_frame_sequence = -1
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.root.update_idletasks()
         try:
@@ -140,7 +142,7 @@ class OverlayApp:
             self.root.destroy()
             raise
         self.root.deiconify()
-        self.root.after(16, self._poll)
+        self.root.after(6, self._poll)
 
     def _key_pressed(self, virtual_key: int) -> bool:
         if os.name != "nt":
@@ -154,11 +156,17 @@ class OverlayApp:
         return down and not was_down
 
     def _poll(self) -> None:
+        received = False
         try:
             while True:
-                self.latest = self.output_queue.get_nowait()
+                result = self.output_queue.get_nowait()
+                if result is not self.latest:
+                    self.latest = result
+                    received = True
         except queue.Empty:
             pass
+        if received:
+            self._dirty = True
 
         if self._key_pressed(0x77):  # F8 pause/resume
             self.paused = not self.paused
@@ -172,12 +180,15 @@ class OverlayApp:
                 print("Не удалось сохранить диагностику. Подробности: logs/card_screen_vision.log")
         if self._key_pressed(0x79):  # F10 toggle labels
             self.show_labels = not self.show_labels
+            self._dirty = True
         if self._key_pressed(0x7B):  # F12 exit
             self.close()
             return
 
-        self._draw()
-        self.root.after(16, self._poll)
+        if self._dirty:
+            self._draw()
+            self._dirty = False
+        self.root.after(6, self._poll)
 
     def _draw(self) -> None:
         self.canvas.delete("all")
@@ -228,6 +239,20 @@ class OverlayApp:
                     fill="#14251b", outline="#27e36b", width=1,
                 )
                 self.canvas.tag_raise(text_id)
+
+        pipeline = (self.latest.diagnostics or {}).get("pipeline", {})
+        capture_rate = self.latest.capture_fps or pipeline.get("capture_fps", 0.0)
+        hand_rate = self.latest.hand_fps or pipeline.get("hand_fps", 0.0)
+        full_rate = self.latest.full_fps or pipeline.get("full_scan_fps", 0.0)
+        status = (
+            f"Захват: {capture_rate:.0f} Гц  |  "
+            f"Рука: {hand_rate:.0f} Гц  |  "
+            f"Стол: {full_rate:.0f} Гц"
+        )
+        self.canvas.create_text(
+            12, 12, text=status, anchor="nw", fill="#ffffff",
+            font=("Segoe UI", 10, "bold"),
+        )
 
     def _save_debug(self) -> None:
         if self.latest is None or self.latest.frame is None:
@@ -339,10 +364,7 @@ class OverlayApp:
         report = {
             "timestamp": datetime.now().astimezone().isoformat(),
             "capture_origin": {"x": self.latest.origin_x, "y": self.latest.origin_y},
-            "capture_fps_estimate": round(float(self.latest.capture_fps or self.latest.fps), 3),
-            "recognition_fps_estimate": round(float(self.latest.fps), 3),
-            "processing_ms": round(float(self.latest.processing_ms), 2),
-            "frame_sequence": int(self.latest.frame_sequence),
+            "capture_fps_estimate": round(float(self.latest.fps), 3),
             "detection_count": len(self.latest.detections),
             "detections": [
                 {
