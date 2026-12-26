@@ -45,6 +45,49 @@ class VisionTests(unittest.TestCase):
         self.assertAlmostEqual(width / height, 0.69, delta=0.01)
         self.assertGreater(abs(float(along[1] / max(1.0, along[0]))), 0.30)
 
+    def test_uploaded_screen_2_reports_phantom_candidates_and_trump_region(self):
+        image_path = Path(__file__).resolve().parents[1] / "screen" / "2.jpg"
+        self.assertTrue(image_path.is_file(), "screen/2.jpg fixture is missing")
+        frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+        self.assertIsNotNone(frame)
+
+        detector = ScreenCardDetector(
+            CardRecognizer(self.bank),
+            VisionConfig(
+                processing_width=1100,
+                min_card_area=1800,
+                max_candidates=32,
+                min_confidence=0.60,
+            ),
+        )
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            detections, diagnostics, masks = detector.analyze(frame, executor=executor)
+
+        fan = diagnostics.get("fan_index", {})
+        print(
+            "USER_SCREEN_2_RESULT",
+            {
+                "shape": list(frame.shape),
+                "detections": [
+                    {
+                        "card": f"{item.rank}{item.suit}",
+                        "confidence": round(item.confidence, 3),
+                        "bbox": item.bbox,
+                        "anchor": item.anchor,
+                    }
+                    for item in detections
+                ],
+                "full_card_recognition": diagnostics.get("recognized", []),
+                "fan_components": fan.get("components_debug", []),
+                "fan_candidates": fan.get("candidates", []),
+                "fan_hypotheses": fan.get("hypotheses", []),
+                "masks": list(masks),
+                "green_bounds": diagnostics.get("green_table_bounds_full_px"),
+                "timings_ms": diagnostics.get("timings_ms", {}),
+            },
+        )
+        self.assertIn("fan_components", masks)
+
     def test_uploaded_1111_game_screenshot_reports_hand_geometry(self):
         image_path = Path(__file__).resolve().parents[1] / "screen" / "1111jpg.jpg"
         self.assertTrue(image_path.is_file(), "uploaded screenshot fixture is missing")
