@@ -1,4 +1,4 @@
-# Card Screen Vision + Durak AI v0.3.5
+# Card Screen Vision + Durak AI v0.3.6
 
 Два режима одной программы для локальной игры в «Дурака» без ставок:
 
