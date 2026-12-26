@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 
 import cv2
@@ -43,6 +44,53 @@ class VisionTests(unittest.TestCase):
         self.assertGreater(height, width)
         self.assertAlmostEqual(width / height, 0.69, delta=0.01)
         self.assertGreater(abs(float(along[1] / max(1.0, along[0]))), 0.30)
+
+    def test_uploaded_1111_game_screenshot_reports_hand_geometry(self):
+        image_path = Path(__file__).resolve().parents[1] / "screen" / "1111jpg.jpg"
+        self.assertTrue(image_path.is_file(), "uploaded screenshot fixture is missing")
+        frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+        self.assertIsNotNone(frame)
+
+        detector = ScreenCardDetector(
+            CardRecognizer(self.bank),
+            VisionConfig(
+                processing_width=1100,
+                min_card_area=1800,
+                max_candidates=32,
+                min_confidence=0.60,
+            ),
+        )
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            detections, diagnostics, masks = detector.analyze(frame, executor=executor)
+
+        fan = diagnostics.get("fan_index", {})
+        print(
+            "USER_1111_SCREEN_RESULT",
+            {
+                "detections": [
+                    {
+                        "card": f"{item.rank}{item.suit}",
+                        "confidence": round(item.confidence, 3),
+                        "bbox": item.bbox,
+                        "anchor": item.anchor,
+                    }
+                    for item in detections
+                ],
+                "fan": {
+                    key: fan.get(key)
+                    for key in (
+                        "components", "geometric_hypotheses", "selected_pairs",
+                        "accepted", "duplicates_suppressed", "search_region",
+                    )
+                },
+                "timings_ms": diagnostics.get("timings_ms", {}),
+            },
+        )
+        self.assertGreaterEqual(
+            len(detections), 4,
+            "the uploaded real-game screenshot should yield multiple card detections",
+        )
+        self.assertIn("fan_components", masks)
 
     def test_hog_template_bank_has_rank_and_suit_templates(self):
         stats = self.bank.diagnostics()
