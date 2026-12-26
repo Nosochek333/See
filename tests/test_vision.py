@@ -76,6 +76,7 @@ class VisionTests(unittest.TestCase):
                     }
                     for item in detections
                 ],
+                "full_card_recognition": diagnostics.get("recognized", []),
                 "fan": {
                     key: fan.get(key)
                     for key in (
@@ -83,6 +84,28 @@ class VisionTests(unittest.TestCase):
                         "accepted", "duplicates_suppressed", "search_region",
                     )
                 },
+                "fan_candidates": [
+                    {
+                        key: item.get(key)
+                        for key in (
+                            "rank", "suit", "confidence", "bbox", "index_bbox",
+                            "angle_degrees", "deskew_angle_degrees", "pair_score",
+                        )
+                    }
+                    for item in fan.get("candidates", [])
+                ],
+                "fan_hypotheses": [
+                    {
+                        key: item.get(key)
+                        for key in (
+                            "rank_component_id", "suit_component_id", "rank",
+                            "rank_confidence", "suit", "suit_confidence",
+                            "distance", "horizontal_gap", "deskew_angle_degrees",
+                            "eligible",
+                        )
+                    }
+                    for item in fan.get("hypotheses", [])[:20]
+                ],
                 "timings_ms": diagnostics.get("timings_ms", {}),
             },
         )
@@ -90,6 +113,12 @@ class VisionTests(unittest.TestCase):
             len(detections), 4,
             "the uploaded real-game screenshot should yield multiple card detections",
         )
+        for candidate in fan.get("candidates", []):
+            x1, y1, x2, y2 = candidate["bbox"]
+            self.assertGreaterEqual(x1, 0)
+            self.assertGreaterEqual(y1, 0)
+            self.assertLessEqual(x2, frame.shape[1] - 1)
+            self.assertLessEqual(y2, frame.shape[0] - 1)
         self.assertIn("fan_components", masks)
 
     def test_hog_template_bank_has_rank_and_suit_templates(self):
