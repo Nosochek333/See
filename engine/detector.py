@@ -758,33 +758,82 @@ class ScreenCardDetector:
                 rank_box = rank_component["bbox"]
                 suit_box = suit_component["bbox"]
 
+                layouts: list[dict[str, Any]] = []
                 if native_widescreen:
-                    # In the Yandex Durak layout the exposed LEFT index is
-                    # vertical: rank above its suit pip. The pair vector follows
-                    # the card's local long axis even when the fan is tilted.
-                    if not (22.0 <= dy <= 82.0 and abs(dx) <= 60.0):
-                        continue
-                    layout = "vertical"
-                    angle_degrees = float(np.degrees(np.arctan2(-dx, dy)))
-                    center_angle_degrees = angle_degrees
-                    baseline_dy = float(suit_box[1] - rank_box[3])
-                    horizontal_gap = float(abs(dx))
-                    if abs(angle_degrees) > 42.0 or not (26.0 <= distance <= 84.0):
-                        continue
+                    # The target game exposes its index on the LEFT edge. Most
+                    # cards have rank/suit side-by-side; strongly tilted or
+                    # partially covered cards can make the same index appear
+                    # vertical. Evaluate both local arrangements and let the
+                    # global one-component-per-glyph assignment resolve them.
+                    if 22.0 <= dx <= 82.0:
+                        horizontal_baseline = float(suit_box[3] - rank_box[3])
+                        horizontal_angle = float(
+                            np.degrees(np.arctan2(horizontal_baseline, dx))
+                        )
+                        horizontal_center_angle = float(
+                            np.degrees(np.arctan2(dy, dx))
+                        )
+                        horizontal_gap = float(suit_box[0] - rank_box[2])
+                        if (
+                            28.0 <= distance <= 80.0
+                            and abs(horizontal_angle) <= 42.0
+                            and -12.0 <= horizontal_gap <= 34.0
+                        ):
+                            layouts.append({
+                                "layout": "horizontal",
+                                "angle": horizontal_angle,
+                                "center_angle": horizontal_center_angle,
+                                "baseline": horizontal_baseline,
+                                "gap": horizontal_gap,
+                            })
+                    if 22.0 <= dy <= 82.0 and abs(dx) <= 60.0:
+                        vertical_angle = float(
+                            np.degrees(np.arctan2(-dx, dy))
+                        )
+                        vertical_gap = float(suit_box[1] - rank_box[3])
+                        if (
+                            26.0 <= distance <= 84.0
+                            and abs(vertical_angle) <= 42.0
+                        ):
+                            layouts.append({
+                                "layout": "vertical",
+                                "angle": vertical_angle,
+                                "center_angle": vertical_angle,
+                                "baseline": vertical_gap,
+                                "gap": float(abs(dx)),
+                            })
                 else:
-                    # Other supported layouts may print rank and suit side by
-                    # side along the upper edge.
                     if not (22.0 <= dx <= 82.0):
                         continue
-                    layout = "horizontal"
-                    baseline_dy = float(suit_box[3] - rank_box[3])
-                    angle_degrees = float(np.degrees(np.arctan2(baseline_dy, dx)))
-                    center_angle_degrees = float(np.degrees(np.arctan2(dy, dx)))
-                    if not (28.0 <= distance <= 80.0 and abs(angle_degrees) <= 42.0):
-                        continue
+                    horizontal_baseline = float(suit_box[3] - rank_box[3])
+                    horizontal_angle = float(
+                        np.degrees(np.arctan2(horizontal_baseline, dx))
+                    )
+                    horizontal_center_angle = float(
+                        np.degrees(np.arctan2(dy, dx))
+                    )
                     horizontal_gap = float(suit_box[0] - rank_box[2])
-                    if not (-12.0 <= horizontal_gap <= 34.0):
-                        continue
+                    if (
+                        28.0 <= distance <= 80.0
+                        and abs(horizontal_angle) <= 42.0
+                        and -28.0 <= horizontal_gap <= 56.0
+                    ):
+                        layouts.append({
+                            "layout": "horizontal",
+                            "angle": horizontal_angle,
+                            "center_angle": horizontal_center_angle,
+                            "baseline": horizontal_baseline,
+                            "gap": horizontal_gap,
+                        })
+                if not layouts:
+                    continue
+
+                for layout_option in layouts:
+                    layout = layout_option["layout"]
+                    angle_degrees = float(layout_option["angle"])
+                    center_angle_degrees = float(layout_option["center_angle"])
+                    baseline_dy = float(layout_option["baseline"])
+                    horizontal_gap = float(layout_option["gap"])
 
                 # Rank and suit must share the same exposed white index strip.
                 # Sample the gap between their nearest edges along the pair axis.
@@ -833,22 +882,23 @@ class ScreenCardDetector:
                     + abs(angle_degrees) * 0.00075
                     + abs(horizontal_gap - 8.0) * 0.00012
                 )
-                geometric_by_rank.setdefault(rank_index, []).append({
-                    "rank_index": rank_index,
-                    "suit_index": suit_index,
-                    "distance": distance,
-                    "angle_degrees": angle_degrees,
-                    "center_angle_degrees": center_angle_degrees,
-                    "baseline_dy": baseline_dy,
-                    "dx": float(dx),
-                    "dy": float(dy),
-                    "horizontal_gap": float(horizontal_gap),
-                    "layout": layout,
-                    "paper_bridge_ratio": paper_bridge_ratio,
-                    "geometry_penalty": float(geometry_penalty),
-                })
-                rank_candidate_indices.add(rank_index)
-                suit_candidate_indices.add(suit_index)
+                    geometric_by_rank.setdefault(rank_index, []).append({
+                        "rank_index": rank_index,
+                        "suit_index": suit_index,
+                        "distance": distance,
+                        "angle_degrees": angle_degrees,
+                        "center_angle_degrees": center_angle_degrees,
+                        "baseline_dy": baseline_dy,
+                        "dx": float(dx),
+                        "dy": float(dy),
+                        "horizontal_gap": float(horizontal_gap),
+                        "layout": layout,
+                        "paper_bridge_ratio": paper_bridge_ratio,
+                        "geometry_penalty": float(geometry_penalty)
+                        + (0.004 if layout == "vertical" else 0.0),
+                    })
+                    rank_candidate_indices.add(rank_index)
+                    suit_candidate_indices.add(suit_index)
 
         # Limit ambiguous neighbours per left-hand symbol. This keeps OCR work
         # bounded while retaining alternate geometric hypotheses for occlusion.
