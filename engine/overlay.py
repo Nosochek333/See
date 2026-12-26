@@ -171,6 +171,7 @@ class OverlayApp:
         if self._key_pressed(0x77):  # F8 pause/resume
             self.paused = not self.paused
             self.worker.paused = self.paused
+            self._dirty = True
             print("Анализ приостановлен." if self.paused else "Анализ возобновлён.")
         if self._key_pressed(0x78):  # F9 save full diagnostics
             try:
