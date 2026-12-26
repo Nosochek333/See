@@ -506,7 +506,10 @@ class OverlayApp:
 
     def run(self) -> None:
         print("Отслеживание экрана запущено.")
-        print("F7 — панель Durak AI | F8 — пауза/продолжить | F9 — диагностика | F10 — подписи | F12 — выход")
+        if self.advisor_panel is not None:
+            print("F7 — панель Durak AI | F8 — пауза/продолжить | F9 — диагностика | F10 — подписи | F12 — выход")
+        else:
+            print("F8 — пауза/продолжить | F9 — диагностика | F10 — подписи | F12 — выход")
         try:
             self.root.mainloop()
         finally:

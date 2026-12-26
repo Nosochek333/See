@@ -194,6 +194,10 @@ def extract_vision_observation(result, templates=None) -> VisionObservation:
         observation.warnings.append("Число карт соперника не распознано — проверьте его в панели.")
     if not observation.hand:
         observation.warnings.append("Карты руки пока не распознаны.")
+    elif any(item.confidence < 0.72 for item in observation.hand):
+        observation.warnings.append(
+            "Есть карты с низкой уверенностью. Проверьте достоинство и масть каждой карты."
+        )
     return observation
 
 
@@ -790,5 +794,9 @@ class DurakAdvisorPanel:
             f"\nВероятность по модели: {best.probability * 100:.1f}%"
             if best.probability is not None else ""
         )
-        self.explanation_var.set(best.explanation + probability)
+        warnings_text = "\n".join(obs.warnings)
+        self.explanation_var.set(
+            best.explanation + probability
+            + (f"\n\nПРОВЕРКА: {warnings_text}" if warnings_text else "")
+        )
 
