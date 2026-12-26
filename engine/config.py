@@ -7,8 +7,8 @@ from pathlib import Path
 
 
 def _default_recognition_workers() -> int:
-    # Ryzen 5 5500 has 6 physical cores / 12 logical threads. Prefer physical
-    # cores by default and cap the pool to avoid excessive context switching.
+    # Use all logical processors for independent recognition jobs.
+    # Cap the pool at 16 to avoid excessive context switching on larger CPUs.
     logical = os.cpu_count() or 8
     return max(1, min(16, logical))
 
