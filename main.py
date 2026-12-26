@@ -64,11 +64,13 @@ def main() -> int:
     from engine.worker import CaptureWorker
 
     enable_dpi_awareness()
+    cv2.setNumThreads(1)
     logger.info("Версии библиотек: Python=%s OpenCV=%s NumPy=%s", sys.version.split()[0], cv2.__version__, numpy.__version__)
+    logger.info("OpenCV использует %d внутренний поток; распознавание вынесено в отдельный пул CPU-потоков", cv2.getNumThreads())
     logger.info("Модуль захвата экрана загружен: %s", ImageGrab.__name__)
     language = choose_language(version=version)
     config = load_config(ROOT / "config.ini")
-    logger.info("Настройки: интервал=%d мс; ширина анализа=%d; минимальная площадь=%d; максимум кандидатов=%d; порог уверенности=%.2f", config.capture_interval_ms, config.processing_width, config.min_card_area, config.max_candidates, config.min_confidence)
+    logger.info("Настройки: интервал захвата=%d мс; ширина анализа=%d; минимальная площадь=%d; максимум кандидатов=%d; порог уверенности=%.2f; потоков распознавания=%d", config.capture_interval_ms, config.processing_width, config.min_card_area, config.max_candidates, config.min_confidence, config.recognition_workers)
 
     print("\nПодготовка локальных шаблонов рангов и мастей...")
     try:

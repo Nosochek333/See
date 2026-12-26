@@ -4,6 +4,7 @@ import hashlib
 import os
 import platform
 import re
+import threading
 from pathlib import Path
 from typing import Iterable
 
@@ -66,11 +67,10 @@ class GlyphTemplateBank:
         self.extra_font_dirs = [Path(p) for p in (extra_font_dirs or [])]
         # Some third-party/minimal OpenCV wheels omit objdetect.HOGDescriptor.
         # Keep the application compatible by using a NumPy/OpenCV HOG fallback.
-        hog_type = getattr(cv2, "HOGDescriptor", None)
-        self.hog = (
-            hog_type((32, 40), (16, 16), (8, 8), (8, 8), 9)
-            if callable(hog_type) else _NumpyHOG()
-        )
+        self._hog_type = getattr(cv2, "HOGDescriptor", None)
+        self._hog_local = threading.local()
+        self.hog = self._new_hog()
+        self._hog_local.instance = self.hog
         self.rank_features: dict[str, list[np.ndarray]] = {k: [] for k in RANK_CLASSES}
         self.suit_features: dict[str, list[np.ndarray]] = {k: [] for k in SUIT_CLASSES}
         self.font_count = 0
@@ -215,11 +215,25 @@ class GlyphTemplateBank:
         canvas[oy:oy + new_h, ox:ox + new_w] = resized
         return canvas
 
+    def _new_hog(self):
+        if callable(self._hog_type):
+            return self._hog_type((32, 40), (16, 16), (8, 8), (8, 8), 9)
+        return _NumpyHOG()
+
+    def _current_hog(self):
+        # OpenCV HOGDescriptor is kept thread-local: each CPU worker owns its
+        # own descriptor rather than sharing a mutable native object.
+        instance = getattr(self._hog_local, "instance", None)
+        if instance is None:
+            instance = self._new_hog()
+            self._hog_local.instance = instance
+        return instance
+
     def _feature(self, image: np.ndarray) -> np.ndarray | None:
         norm = self.normalize_glyph(image)
         if norm is None:
             return None
-        feature = np.asarray(self.hog.compute(norm), dtype=np.float32).reshape(-1)
+        feature = np.asarray(self._current_hog().compute(norm), dtype=np.float32).reshape(-1)
         norm_value = float(np.linalg.norm(feature))
         if norm_value <= 1e-8:
             return None

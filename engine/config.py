@@ -1,17 +1,27 @@
 from __future__ import annotations
 
 import configparser
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
 
+def _default_recognition_workers() -> int:
+    # Ryzen 5 5500 has 6 physical cores / 12 logical threads. Prefer physical
+    # cores by default and cap the pool to avoid excessive context switching.
+    logical = os.cpu_count() or 8
+    return max(1, min(12, logical // 2))
+
+
 @dataclass(frozen=True)
 class VisionConfig:
-    capture_interval_ms: int = 250
+    # Capture cadence; capture and recognition now run on separate threads.
+    capture_interval_ms: int = 33
     processing_width: int = 1100
     min_card_area: int = 1800
     max_candidates: int = 32
     min_confidence: float = 0.60
+    recognition_workers: int = 6
     show_confidence: bool = True
     show_boxes: bool = True
     debug_directory: str = "debug"
@@ -44,11 +54,14 @@ def load_config(path: Path) -> VisionConfig:
         return value in {"1", "true", "yes", "on"}
 
     return VisionConfig(
-        capture_interval_ms=get_int(screen, "capture_interval_ms", 250, 80, 2000),
+        capture_interval_ms=get_int(screen, "capture_interval_ms", 33, 5, 2000),
         processing_width=get_int(screen, "processing_width", 1100, 480, 1920),
         min_card_area=get_int(screen, "min_card_area", 1800, 150, 100000),
         max_candidates=get_int(screen, "max_candidates", 32, 1, 100),
         min_confidence=get_float(screen, "min_confidence", 0.60, 0.05, 0.95),
+        recognition_workers=get_int(
+            screen, "recognition_workers", _default_recognition_workers(), 1, 16
+        ),
         show_confidence=get_bool(overlay, "show_confidence", True),
         show_boxes=get_bool(overlay, "show_boxes", True),
         debug_directory=str(overlay.get("debug_directory", "debug")),
