@@ -4,6 +4,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 from concurrent.futures import Executor
+import time
 
 import cv2
 import numpy as np
@@ -189,12 +190,7 @@ class ScreenCardDetector:
     def _classify_fan_glyph(
         self, crop: np.ndarray, *, kind: str, allowed_suits: set[str] | None = None
     ) -> tuple[str, float]:
-        """Classify a fan-index glyph, retrying mild rotations when needed.
-
-        Full-card recognition rectifies the whole card. Overlapped fan cards do not
-        expose a complete outline, so their small rank/suit glyphs are read directly.
-        Searching nearby rotations makes this path tolerant of the card's fan angle.
-        """
+        """Compatibility classifier with a small, bounded rotation retry."""
         templates = self.recognizer.templates
         if kind == "rank":
             best_label, best_confidence = templates.classify_rank(crop)
@@ -202,15 +198,40 @@ class ScreenCardDetector:
         else:
             best_label, best_confidence = templates.classify_suit(crop, allowed=allowed_suits)
             classify = lambda image: templates.classify_suit(image, allowed=allowed_suits)
-        # Avoid extra HOG passes for clear glyphs; ambiguous/tilted ones get a
-        # six-angle search. The zero-angle result always remains a candidate.
-        if best_confidence < 0.90:
-            for angle in (-24, -16, -8, 8, 16, 24):
+
+        if best_confidence < 0.76:
+            for angle in (-18, 18):
                 rotated = self._rotate_glyph(crop, angle)
                 label, confidence = classify(rotated)
                 if confidence > best_confidence:
                     best_label, best_confidence = label, confidence
         return best_label, float(best_confidence)
+
+    def _classify_fan_glyph_pair(
+        self, crop: np.ndarray, allowed_suits: set[str]
+    ) -> tuple[str, float, str, float]:
+        """Classify both roles from one HOG vector; only retry ambiguous glyphs."""
+        templates = self.recognizer.templates
+        (rank, rank_conf), (suit, suit_conf) = templates.classify_both(
+            crop, allowed_suits=allowed_suits
+        )
+
+        # The old implementation ran six rotations for almost every component
+        # and extracted HOG twice (once for rank, once for suit). Retry only
+        # ambiguous glyphs, at the two useful fan-angle extremes, sharing each
+        # rotated HOG vector between both classifiers.
+        if min(rank_conf, suit_conf) < 0.76:
+            for angle in (-18, 18):
+                rotated = self._rotate_glyph(crop, angle)
+                rotated_rank, rotated_suit = templates.classify_both(
+                    rotated, allowed_suits=allowed_suits
+                )
+                if rotated_rank[1] > rank_conf:
+                    rank, rank_conf = rotated_rank
+                if rotated_suit[1] > suit_conf:
+                    suit, suit_conf = rotated_suit
+
+        return rank, float(rank_conf), suit, float(suit_conf)
 
     @staticmethod
     def _axis_aligned_quad(bbox: tuple[int, int, int, int]) -> tuple[tuple[int, int], ...]:
@@ -298,11 +319,29 @@ class ScreenCardDetector:
                     "crop": crop,
                 })
 
+        # Components that cannot geometrically pair with any same-colour
+        # component to their right are noise. Do not spend HOG passes on them.
+        pairable_indices: set[int] = set()
+        for first_index, first in enumerate(raw_components):
+            fx, fy = first["center"]
+            for second_index, second in enumerate(raw_components):
+                if first_index == second_index or first["color"] != second["color"]:
+                    continue
+                sx, sy = second["center"]
+                dx, dy = sx - fx, abs(sy - fy)
+                if 25.0 <= dx <= 88.0 and dy <= 30.0:
+                    pairable_indices.add(first_index)
+                    pairable_indices.add(second_index)
+
+        raw_components = [
+            item for index, item in enumerate(raw_components)
+            if index in pairable_indices
+        ]
+
         def classify_component(raw: dict[str, Any]) -> dict[str, Any]:
             allowed = {"H", "D"} if raw["color"] == "red" else {"S", "C"}
-            rank, rank_conf = self._classify_fan_glyph(raw["crop"], kind="rank")
-            suit, suit_conf = self._classify_fan_glyph(
-                raw["crop"], kind="suit", allowed_suits=allowed
+            rank, rank_conf, suit, suit_conf = self._classify_fan_glyph_pair(
+                raw["crop"], allowed
             )
             return {
                 **raw,
@@ -312,12 +351,14 @@ class ScreenCardDetector:
                 "suit_confidence": suit_conf,
             }
 
+        classification_started = time.perf_counter()
         if executor is not None and len(raw_components) > 1:
             classified_components = list(executor.map(classify_component, raw_components))
         else:
             classified_components = [classify_component(item) for item in raw_components]
+        classification_ms = (time.perf_counter() - classification_started) * 1000.0
 
-        components: list[dict[str, Any]] = []
+        components: list[dict[str, Any]] = [];
         for component_counter, comp in enumerate(classified_components, start=1):
             comp["id"] = component_counter
             components.append(comp)
@@ -454,6 +495,7 @@ class ScreenCardDetector:
             "enabled": True,
             "search_region": [left, top, right, bottom],
             "components": len(components),
+            "classification_ms": round(classification_ms, 2),
             "pair_candidates": len(pair_options),
             "accepted": len(fan_detections),
             "rejected": rejected_pairs,
@@ -635,6 +677,7 @@ class ScreenCardDetector:
         if frame is None or frame.size == 0:
             return [], {"error": "empty_frame", "frame_shape": None, "masks": {}, "candidates": []}, {}
 
+        analysis_started = time.perf_counter()
         height, width = frame.shape[:2]
         scale = min(1.0, self.config.processing_width / max(1, width))
         small = (
@@ -659,6 +702,7 @@ class ScreenCardDetector:
             if green_bounds_small is not None else None
         )
 
+        preprocess_finished = time.perf_counter()
         diagnostics: dict[str, Any] = {
             "frame_shape": [int(height), int(width), int(frame.shape[2]) if frame.ndim == 3 else 1],
             "working_shape": [int(sh), int(sw)],
@@ -677,6 +721,7 @@ class ScreenCardDetector:
             "candidates_after_dedup": 0,
             "candidates": [],
             "recognized": [],
+            "timings_ms": {},
         }
 
         mask_jobs = list(masks)
@@ -729,6 +774,7 @@ class ScreenCardDetector:
         diagnostics["candidates_after_dedup"] = len(selected)
         # Include the strongest 250 shape candidates for useful but bounded F9 reports.
         diagnostics["candidates"] = [item["diagnostic"] for item in found[:250]]
+        contours_finished = time.perf_counter()
 
         jobs = list(enumerate(selected))
 
@@ -752,6 +798,7 @@ class ScreenCardDetector:
             if non_card:
                 filtered_non_card_surface += 1
             diagnostics["recognized"].append(report)
+        full_cards_finished = time.perf_counter()
 
         fan_results, fan_diagnostics, fan_debug = self._detect_fan_indices(
             frame, green_bounds_full, [], executor=executor
@@ -849,6 +896,14 @@ class ScreenCardDetector:
                 "fan_angle_degrees": fan_item["angle_degrees"],
             })
 
+        fan_finished = time.perf_counter()
+        diagnostics["timings_ms"] = {
+            "preprocess": round((preprocess_finished - analysis_started) * 1000.0, 2),
+            "contours_and_dedup": round((contours_finished - preprocess_finished) * 1000.0, 2),
+            "full_cards": round((full_cards_finished - contours_finished) * 1000.0, 2),
+            "fan_and_merge": round((fan_finished - full_cards_finished) * 1000.0, 2),
+            "total": round((fan_finished - analysis_started) * 1000.0, 2),
+        }
         results = merged_results
         diagnostics["detections"] = len(results)
         results.sort(key=lambda item: (item.bbox[0], item.bbox[1]))

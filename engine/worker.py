@@ -13,7 +13,7 @@ from typing import Any
 import numpy as np
 
 from .detector import CardDetection, ScreenCardDetector
-from .screen_capture import ScreenFrame, capture_screen
+from .screen_capture import ScreenFrame, capture_screen, shutdown_screen_capture
 
 
 logger = logging.getLogger("card_screen_vision.worker")
@@ -117,8 +117,12 @@ class CaptureWorker(threading.Thread):
 
             cycle_started = time.perf_counter()
             try:
-                shot: ScreenFrame = capture_screen()
+                shot: ScreenFrame | None = capture_screen()
                 captured_at = time.perf_counter()
+                if shot is None:
+                    # DXcam returns None when no newly rendered frame is available.
+                    self.stop_event.wait(min(0.005, self.interval))
+                    continue
 
                 with self._frame_lock:
                     if previous_capture_at is not None:
@@ -154,6 +158,7 @@ class CaptureWorker(threading.Thread):
             elapsed = time.perf_counter() - cycle_started
             self.stop_event.wait(max(0.0, self.interval - elapsed))
 
+        shutdown_screen_capture()
         logger.info("Поток захвата экрана остановлен")
 
     def _log_diagnostics(self, result: WorkerResult) -> None:
@@ -184,14 +189,23 @@ class CaptureWorker(threading.Thread):
             " ; ".join(mask_parts) or "нет статистики масок",
         )
 
+        timings = diag.get("timings_ms", {})
+        if timings:
+            mask_parts.append(
+                "этапы[мс]=" + ", ".join(
+                    f"{name}:{value:.1f}" for name, value in timings.items()
+                )
+            )
+
         fan = diag.get("fan_index", {})
         if fan:
             logger.info(
-                "Веер: компонентов=%s; пар=%s; найдено=%s; отброшено=%s",
+                "Веер: компонентов=%s; пар=%s; найдено=%s; отброшено=%s; классификация=%.1f мс",
                 fan.get("components", 0),
                 fan.get("pair_candidates", 0),
                 fan.get("accepted", 0),
                 fan.get("rejected", 0),
+                float(fan.get("classification_ms", 0.0)),
             )
 
     def run(self) -> None:

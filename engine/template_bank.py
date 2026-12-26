@@ -359,6 +359,16 @@ class GlyphTemplateBank:
     def classify_suit(self, image: np.ndarray, allowed: set[str] | None = None) -> tuple[str, float]:
         return self._best_match(self._feature(image), self.suit_matrix, allowed=allowed)
 
+    def classify_both(
+        self, image: np.ndarray, allowed_suits: set[str] | None = None
+    ) -> tuple[tuple[str, float], tuple[str, float]]:
+        """Classify rank and suit from one shared HOG feature vector."""
+        feature = self._feature(image)
+        return (
+            self._best_match(feature, self.rank_matrix),
+            self._best_match(feature, self.suit_matrix, allowed=allowed_suits),
+        )
+
     def diagnostics(self) -> dict[str, int]:
         return {
             "font_count": self.font_count,

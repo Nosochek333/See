@@ -16,7 +16,7 @@ def _default_recognition_workers() -> int:
 @dataclass(frozen=True)
 class VisionConfig:
     # Capture cadence; capture and recognition now run on separate threads.
-    capture_interval_ms: int = 33
+    capture_interval_ms: int = 16
     processing_width: int = 1100
     min_card_area: int = 1800
     max_candidates: int = 32
@@ -54,7 +54,7 @@ def load_config(path: Path) -> VisionConfig:
         return value in {"1", "true", "yes", "on"}
 
     return VisionConfig(
-        capture_interval_ms=get_int(screen, "capture_interval_ms", 33, 5, 2000),
+        capture_interval_ms=get_int(screen, "capture_interval_ms", 16, 5, 2000),
         processing_width=get_int(screen, "processing_width", 1100, 480, 1920),
         min_card_area=get_int(screen, "min_card_area", 1800, 150, 100000),
         max_candidates=get_int(screen, "max_candidates", 32, 1, 100),

@@ -110,6 +110,24 @@ class VisionTests(unittest.TestCase):
                     self.assertEqual(result.suit, suit)
                     self.assertGreaterEqual(result.confidence, 0.60)
 
+    def test_classify_both_matches_independent_rank_and_suit_calls(self):
+        fonts = self.bank.discover_fonts(limit=1)
+        self.assertTrue(fonts)
+        font = ImageFont.truetype(str(fonts[0]), 44)
+        image = Image.new("RGB", (110, 110), (255, 255, 255))
+        draw = ImageDraw.Draw(image)
+        draw.text((12, 4), "A", font=font, fill=(205, 15, 15))
+        crop = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
+
+        combined_rank, combined_suit = self.bank.classify_both(
+            crop, allowed_suits={"H", "D"}
+        )
+        self.assertEqual(combined_rank, self.bank.classify_rank(crop))
+        self.assertEqual(
+            combined_suit,
+            self.bank.classify_suit(crop, allowed={"H", "D"}),
+        )
+
     def test_parallel_analysis_matches_serial_analysis(self):
         frame = self._make_card_frame(rank="10", suit="♥", angle=-17)
         detector = ScreenCardDetector(
