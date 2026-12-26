@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import queue
 import sys
 import threading
@@ -24,7 +25,9 @@ def configure_logging() -> Path:
         "%(asctime)s | %(levelname)-8s | %(threadName)s | %(name)s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
-    file_handler = RotatingFileHandler(log_path, maxBytes=3_000_000, backupCount=3, encoding="utf-8")
+    file_handler = RotatingFileHandler(
+        log_path, maxBytes=3_000_000, backupCount=3, encoding="utf-8"
+    )
     file_handler.setFormatter(formatter)
     console_handler = logging.StreamHandler(sys.stdout)
     console_handler.setFormatter(formatter)
@@ -34,7 +37,6 @@ def configure_logging() -> Path:
 
 
 def main() -> int:
-    import os
     os.chdir(ROOT)
     log_path = configure_logging()
     logger = logging.getLogger("card_screen_vision")
@@ -59,18 +61,29 @@ def main() -> int:
     from engine.detector import ScreenCardDetector
     from engine.language import choose_language
     from engine.overlay import OverlayApp
-    from engine.screen_capture import enable_dpi_awareness
+    from engine.screen_capture import enable_dpi_awareness, get_capture_backend_name
     from engine.template_bank import GlyphTemplateBank
     from engine.worker import CaptureWorker
 
     enable_dpi_awareness()
-    cv2.setNumThreads(1)
-    logger.info("Версии библиотек: Python=%s OpenCV=%s NumPy=%s", sys.version.split()[0], cv2.__version__, numpy.__version__)
-    logger.info("OpenCV использует %d внутренний поток; распознавание вынесено в отдельный пул CPU-потоков", cv2.getNumThreads())
-    logger.info("Модуль захвата экрана загружен: %s", ImageGrab.__name__)
+    logger.info(
+        "Версии библиотек: Python=%s OpenCV=%s NumPy=%s",
+        sys.version.split()[0], cv2.__version__, numpy.__version__,
+    )
+    logger.info("Pillow ImageGrab доступен как резервный захват: %s", ImageGrab.__name__)
+    cv2.setUseOptimized(True)
+    cv2.setNumThreads(max(1, min(3, os.cpu_count() or 2)))
+
     language = choose_language(version=version)
     config = load_config(ROOT / "config.ini")
-    logger.info("Настройки: интервал захвата=%d мс; ширина анализа=%d; минимальная площадь=%d; максимум кандидатов=%d; порог уверенности=%.2f; потоков распознавания=%d", config.capture_interval_ms, config.processing_width, config.min_card_area, config.max_candidates, config.min_confidence, config.recognition_workers)
+    logger.info(
+        "Настройки: захват=%d мс; рука=%d мс; полный поиск=%d мс; ширина анализа=%d; порог уверенности=%.2f",
+        config.capture_interval_ms,
+        config.hand_interval_ms,
+        config.full_scan_interval_ms,
+        config.processing_width,
+        config.min_confidence,
+    )
 
     print("\nПодготовка локальных шаблонов рангов и мастей...")
     try:
@@ -79,32 +92,49 @@ def main() -> int:
     except Exception:
         logger.exception("Не удалось подготовить шаблоны символов")
         raise
+
     logger.info("Шаблоны готовы: %s", diagnostics)
     print(
         f"Шаблоны готовы: шрифтов — {diagnostics['font_count']}, "
         f"образцов рангов — {diagnostics['rank_templates']}, "
         f"образцов мастей — {diagnostics['suit_templates']}."
     )
-    print("Изображения и данные экрана никуда не отправляются: распознавание выполняется локально.\n")
+    print("Изображения экрана никуда не отправляются: анализ выполняется локально.\n")
 
     recognizer = CardRecognizer(templates)
     detector = ScreenCardDetector(recognizer, config)
     results: queue.Queue = queue.Queue(maxsize=1)
     stop_event = threading.Event()
-    worker = CaptureWorker(detector, config.capture_interval_ms, results, stop_event)
+    worker = CaptureWorker(
+        detector,
+        config.capture_interval_ms,
+        results,
+        stop_event,
+        hand_interval_ms=config.hand_interval_ms,
+        full_scan_interval_ms=config.full_scan_interval_ms,
+    )
+
     try:
         app = OverlayApp(language, config, worker, results, stop_event)
         worker.start()
+        logger.info(
+            "Целевые частоты: захват %.1f Гц; рука %.1f Гц; полный поиск %.1f Гц; бэкенд=%s",
+            1000.0 / config.capture_interval_ms,
+            1000.0 / config.hand_interval_ms,
+            1000.0 / config.full_scan_interval_ms,
+            get_capture_backend_name(),
+        )
         app.run()
     except Exception:
         stop_event.set()
         if worker.is_alive():
-            worker.join(timeout=2.0)
+            worker.join(timeout=3.0)
         logger.exception("Не удалось запустить или выполнить экранный оверлей")
         print(f"Ошибка запуска оверлея. Подробности: {log_path}")
         print("Программа рассчитана на Windows 10/11 с поддержкой Tkinter.")
         input("Нажмите Enter для выхода...")
         return 3
+
     logger.info("Работа программы завершена")
     return 0
 
