@@ -536,7 +536,9 @@ class ScreenCardDetector:
 
         left = max(0, min(width, int(table_bounds[0])))
         right = max(left, min(width, int(table_bounds[1])))
-        top = max(0, int(height * 0.57))
+        # The hand's printed index is exposed along its upper edge. Keep the
+        # scan away from the table and from the lower card artwork/pips.
+        top = max(0, int(height * 0.68))
         bottom = min(height, int(height * 0.93))
         if right - left < int(width * 0.35) or bottom - top < 40:
             empty_diag["reason"] = "hand_search_region_too_small"
@@ -595,7 +597,9 @@ class ScreenCardDetector:
                 cx, cy = x + glyph_w / 2.0, y + glyph_h / 2.0
                 # Index characters are much smaller than the large suit pips in
                 # the body of a card. These bounds retain 10/J/Q/K and small suits.
-                if not (55 <= area <= 1450 and 7 <= glyph_w <= 72 and 12 <= glyph_h <= 66):
+                # Card-corner indices are compact. Larger pieces usually come
+                # from the central pip, court illustration, or unrelated art.
+                if not (45 <= area <= 460 and 7 <= glyph_w <= 48 and 12 <= glyph_h <= 48):
                     continue
                 crop = frame[y:y + glyph_h, x:x + glyph_w]
                 if crop.size == 0:
@@ -723,7 +727,7 @@ class ScreenCardDetector:
                     continue
                 sx, sy = suit_component["center"]
                 dx, dy = sx - rx, sy - ry
-                if not (22.0 <= dx <= 112.0):
+                if not (22.0 <= dx <= 82.0):
                     continue
                 distance = float(np.hypot(dx, dy))
                 rank_box = rank_component["bbox"]
@@ -737,12 +741,32 @@ class ScreenCardDetector:
                 # In the on-screen hand, the rank/suit index occupies a
                 # compact strip. Wider gaps usually connect symbols from
                 # neighbouring cards or from the overlay rather than one card.
-                if not (26.0 <= distance <= 72.0 and abs(angle_degrees) <= 40.0):
+                if not (28.0 <= distance <= 80.0 and abs(angle_degrees) <= 42.0):
                     continue
 
                 sx1, _sy1, _sx2, _sy2 = suit_component["bbox"]
                 horizontal_gap = sx1 - rx2
-                if not (-28.0 <= horizontal_gap <= 56.0):
+                if not (-12.0 <= horizontal_gap <= 34.0):
+                    continue
+
+                # In a real card index the rank and small suit pip lie on the
+                # same white corner strip. Do not join symbols separated by
+                # green felt, an illustration boundary, or the overlapping
+                # edge of a neighbouring card.
+                gap_start = (float(rank_box[2]), (rank_box[1] + rank_box[3]) * 0.5)
+                gap_end = (float(suit_box[0]), (suit_box[1] + suit_box[3]) * 0.5)
+                bridge_samples: list[float] = []
+                for sample_index in range(1, 6):
+                    fraction = sample_index / 6.0
+                    sample_point = (
+                        gap_start[0] + (gap_end[0] - gap_start[0]) * fraction,
+                        gap_start[1] + (gap_end[1] - gap_start[1]) * fraction,
+                    )
+                    bridge_samples.append(patch_ratio(paper_raw, sample_point, radius=2))
+                paper_bridge_ratio = (
+                    float(np.mean(bridge_samples)) if bridge_samples else 1.0
+                )
+                if paper_bridge_ratio < 0.34:
                     continue
 
                 if edge_validation_enabled:
@@ -770,6 +794,7 @@ class ScreenCardDetector:
                     "dx": float(dx),
                     "dy": float(dy),
                     "horizontal_gap": float(horizontal_gap),
+                    "paper_bridge_ratio": paper_bridge_ratio,
                     "geometry_penalty": float(geometry_penalty),
                 })
                 rank_candidate_indices.add(rank_index)
@@ -1101,6 +1126,7 @@ class ScreenCardDetector:
                     "deskew_angle_degrees": round(float(item["deskew_angle_degrees"]), 2),
                     "distance": round(float(item["distance"]), 2),
                     "horizontal_gap": round(float(item["horizontal_gap"]), 2),
+                    "paper_bridge_ratio": round(float(item.get("paper_bridge_ratio", 0.0)), 3),
                     "eligible": any(
                         option["rank_comp"]["id"] == item["rank_index"] + 1
                         and option["suit_comp"]["id"] == item["suit_index"] + 1
