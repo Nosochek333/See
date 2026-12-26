@@ -219,10 +219,14 @@ class VisionTests(unittest.TestCase):
             VisionConfig(processing_width=1100, min_card_area=1800, max_candidates=32),
         )
         found, fan_diag, masks = detector._detect_fan_indices(frame, [0, 1200], [])
-        self.assertEqual({(item.rank, item.suit) for item in found}, {
-            ("6", "H"), ("A", "H"), ("6", "D"),
-            ("J", "D"), ("A", "D"), ("8", "C"),
-        })
+        self.assertEqual(
+            {(item.rank, item.suit) for item in found},
+            {
+                ("6", "H"), ("A", "H"), ("6", "D"),
+                ("J", "D"), ("A", "D"), ("8", "C"),
+            },
+            msg=f"found={[(item.rank, item.suit, round(item.confidence, 3)) for item in found]}; diag={fan_diag}",
+        )
         self.assertEqual(len(found), 6)
         self.assertEqual(fan_diag["accepted"], 6)
         self.assertGreaterEqual(fan_diag["rank_role_components"], 6)
@@ -267,7 +271,11 @@ class VisionTests(unittest.TestCase):
             ("6", "H"), ("A", "H"), ("6", "D"),
             ("J", "D"), ("A", "D"), ("8", "C"),
         }
-        self.assertEqual({(item.rank, item.suit) for item in found}, expected)
+        self.assertEqual(
+            {(item.rank, item.suit) for item in found},
+            expected,
+            msg=f"found={[(item.rank, item.suit, round(item.confidence, 3)) for item in found]}; diag={fan_diag}",
+        )
         self.assertEqual(len(found), 6)
         self.assertEqual(fan_diag["accepted"], 6)
         self.assertGreaterEqual(fan_diag["deskewed_pairs"], 6)

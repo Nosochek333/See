@@ -385,7 +385,14 @@ class ScreenCardDetector:
                 if not (22.0 <= dx <= 112.0):
                     continue
                 distance = float(np.hypot(dx, dy))
-                angle_degrees = float(np.degrees(np.arctan2(dy, dx)))
+                rank_box = rank_component["bbox"]
+                suit_box = suit_component["bbox"]
+                # Glyph centres can sit at different heights (a heart has a
+                # different silhouette from a 7). The lower glyph edges track
+                # the shared printed baseline more reliably than the centres.
+                baseline_dy = float(suit_box[3] - rank_box[3])
+                angle_degrees = float(np.degrees(np.arctan2(baseline_dy, dx)))
+                center_angle_degrees = float(np.degrees(np.arctan2(dy, dx)))
                 if not (28.0 <= distance <= 126.0 and abs(angle_degrees) <= 40.0):
                     continue
 
@@ -406,6 +413,8 @@ class ScreenCardDetector:
                     "suit_index": suit_index,
                     "distance": distance,
                     "angle_degrees": angle_degrees,
+                    "center_angle_degrees": center_angle_degrees,
+                    "baseline_dy": baseline_dy,
                     "dx": float(dx),
                     "dy": float(dy),
                     "horizontal_gap": float(horizontal_gap),
@@ -419,9 +428,9 @@ class ScreenCardDetector:
         geometric_pairs: list[dict[str, Any]] = []
         for candidates_for_rank in geometric_by_rank.values():
             candidates_for_rank.sort(key=lambda item: item["geometry_penalty"])
-            geometric_pairs.extend(candidates_for_rank[:3])
+            geometric_pairs.extend(candidates_for_rank[:6])
         geometric_pairs.sort(key=lambda item: item["geometry_penalty"])
-        geometric_pairs = geometric_pairs[:48]
+        geometric_pairs = geometric_pairs[:96]
 
         pairable_indices = rank_candidate_indices | suit_candidate_indices
         components: list[dict[str, Any]] = []
@@ -554,6 +563,8 @@ class ScreenCardDetector:
                 "dy": pair["dy"],
                 "distance": pair["distance"],
                 "angle_degrees": pair["angle_degrees"],
+                "center_angle_degrees": pair["center_angle_degrees"],
+                "baseline_dy": pair["baseline_dy"],
                 "deskew_angle_degrees": pair["angle_degrees"],
                 "horizontal_gap": pair["horizontal_gap"],
             })
@@ -608,6 +619,8 @@ class ScreenCardDetector:
                 "rank_bbox": list(rank_box), "suit_bbox": list(suit_box),
                 "bbox": [int(v) for v in bbox],
                 "angle_degrees": round(float(option["angle_degrees"]), 2),
+                "center_angle_degrees": round(float(option.get("center_angle_degrees", 0.0)), 2),
+                "baseline_dy": round(float(option.get("baseline_dy", 0.0)), 2),
                 "deskew_angle_degrees": round(float(option["deskew_angle_degrees"]), 2),
                 "index_distance": round(float(option["distance"]), 2),
                 "horizontal_gap": round(float(option["horizontal_gap"]), 2),
