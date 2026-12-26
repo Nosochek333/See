@@ -110,25 +110,40 @@ class ScreenCardDetector:
         rank_bbox: tuple[int, int, int, int],
         suit_bbox: tuple[int, int, int, int],
         angle_degrees: float,
+        layout: str = "horizontal",
     ) -> np.ndarray:
-        """Estimate the full card footprint from its exposed top-left index."""
+        """Estimate the full card footprint from its exposed left/top index."""
         theta = np.radians(float(angle_degrees))
         along = np.asarray([np.cos(theta), np.sin(theta)], dtype=np.float32)
         down = np.asarray([-np.sin(theta), np.cos(theta)], dtype=np.float32)
 
-        rx1, ry1, _rx2, _ry2 = rank_bbox
-        _sx1, _sy1, sx2, sy2 = suit_bbox
-        rank_top_left = np.asarray([rx1, ry1], dtype=np.float32)
-        suit_top_right = np.asarray([sx2, sy2], dtype=np.float32)
-        projected_span = float(np.dot(suit_top_right - rank_top_left, along))
+        rx1, ry1, rx2, ry2 = rank_bbox
+        sx1, sy1, sx2, sy2 = suit_bbox
+        if layout == "vertical":
+            # The target game's cards show rank above suit in the LEFT corner.
+            # Their separation follows the card's long axis, not its top edge.
+            rank_center = np.asarray(
+                [(rx1 + rx2) * 0.5, (ry1 + ry2) * 0.5], dtype=np.float32
+            )
+            suit_center = np.asarray(
+                [(sx1 + sx2) * 0.5, (sy1 + sy2) * 0.5], dtype=np.float32
+            )
+            projected_span = float(np.dot(suit_center - rank_center, down))
+            card_height = float(np.clip(projected_span * 2.65, 102.0, 190.0))
+            card_width = card_height * 0.69
+            top_left = (
+                rank_center
+                - along * ((rx2 - rx1) * 0.5 + 5.0)
+                - down * ((ry2 - ry1) * 0.5 + 5.0)
+            )
+        else:
+            rank_top_left = np.asarray([rx1, ry1], dtype=np.float32)
+            suit_top_right = np.asarray([sx2, sy2], dtype=np.float32)
+            projected_span = float(np.dot(suit_top_right - rank_top_left, along))
+            card_width = float(np.clip(projected_span + 12.0, 52.0, 138.0))
+            card_height = card_width / 0.69
+            top_left = rank_top_left - along * 4.0 - down * 4.0
 
-        # In this game layout the rank/suit index covers most, but not all,
-        # of the card's top edge. Add a small right margin and clamp to a
-        # plausible on-screen card width.
-        card_width = float(np.clip(projected_span + 12.0, 52.0, 138.0))
-        card_height = card_width / 0.69
-
-        top_left = rank_top_left - along * 4.0 - down * 4.0
         top_right = top_left + along * card_width
         bottom_right = top_right + down * card_height
         bottom_left = top_left + down * card_height
@@ -607,7 +622,7 @@ class ScreenCardDetector:
                 # cards still exercise the full angle range.
                 if native_widescreen:
                     valid_component = (
-                        45 <= area <= 460 and 7 <= glyph_w <= 48 and 12 <= glyph_h <= 48
+                        22 <= area <= 520 and 5 <= glyph_w <= 44 and 7 <= glyph_h <= 44
                     )
                 else:
                     valid_component = (
@@ -739,36 +754,54 @@ class ScreenCardDetector:
                     continue
                 sx, sy = suit_component["center"]
                 dx, dy = sx - rx, sy - ry
-                if not (22.0 <= dx <= 82.0):
-                    continue
                 distance = float(np.hypot(dx, dy))
                 rank_box = rank_component["bbox"]
                 suit_box = suit_component["bbox"]
-                # Glyph centres can sit at different heights (a heart has a
-                # different silhouette from a 7). The lower glyph edges track
-                # the shared printed baseline more reliably than the centres.
-                baseline_dy = float(suit_box[3] - rank_box[3])
-                angle_degrees = float(np.degrees(np.arctan2(baseline_dy, dx)))
-                center_angle_degrees = float(np.degrees(np.arctan2(dy, dx)))
-                # In the on-screen hand, the rank/suit index occupies a
-                # compact strip. Wider gaps usually connect symbols from
-                # neighbouring cards or from the overlay rather than one card.
-                if not (28.0 <= distance <= 80.0 and abs(angle_degrees) <= 42.0):
-                    continue
 
-                sx1, _sy1, _sx2, _sy2 = suit_component["bbox"]
-                horizontal_gap = sx1 - rx2
-                if not (-12.0 <= horizontal_gap <= 34.0):
-                    continue
-
-                # In a real card index the rank and small suit pip lie on the
-                # same white corner strip. Do not join symbols separated by
-                # green felt, an illustration boundary, or the overlapping
-                # edge of a neighbouring card.
-                gap_start = (float(rank_box[2]), (rank_box[1] + rank_box[3]) * 0.5)
-                gap_end = (float(suit_box[0]), (suit_box[1] + suit_box[3]) * 0.5)
-                paper_bridge_ratio = 1.0
                 if native_widescreen:
+                    # In the Yandex Durak layout the exposed LEFT index is
+                    # vertical: rank above its suit pip. The pair vector follows
+                    # the card's local long axis even when the fan is tilted.
+                    if not (22.0 <= dy <= 82.0 and abs(dx) <= 60.0):
+                        continue
+                    layout = "vertical"
+                    angle_degrees = float(np.degrees(np.arctan2(-dx, dy)))
+                    center_angle_degrees = angle_degrees
+                    baseline_dy = float(suit_box[1] - rank_box[3])
+                    horizontal_gap = float(abs(dx))
+                    if abs(angle_degrees) > 42.0 or not (26.0 <= distance <= 84.0):
+                        continue
+                else:
+                    # Other supported layouts may print rank and suit side by
+                    # side along the upper edge.
+                    if not (22.0 <= dx <= 82.0):
+                        continue
+                    layout = "horizontal"
+                    baseline_dy = float(suit_box[3] - rank_box[3])
+                    angle_degrees = float(np.degrees(np.arctan2(baseline_dy, dx)))
+                    center_angle_degrees = float(np.degrees(np.arctan2(dy, dx)))
+                    if not (28.0 <= distance <= 80.0 and abs(angle_degrees) <= 42.0):
+                        continue
+                    horizontal_gap = float(suit_box[0] - rank_box[2])
+                    if not (-12.0 <= horizontal_gap <= 34.0):
+                        continue
+
+                # Rank and suit must share the same exposed white index strip.
+                # Sample the gap between their nearest edges along the pair axis.
+                unit_x, unit_y = dx / max(1.0, distance), dy / max(1.0, distance)
+                rank_half = (
+                    abs(unit_x) * (rank_box[2] - rank_box[0])
+                    + abs(unit_y) * (rank_box[3] - rank_box[1])
+                ) * 0.5
+                suit_half = (
+                    abs(unit_x) * (suit_box[2] - suit_box[0])
+                    + abs(unit_y) * (suit_box[3] - suit_box[1])
+                ) * 0.5
+                gap_length = max(0.0, distance - rank_half - suit_half)
+                gap_start = (rx + unit_x * rank_half, ry + unit_y * rank_half)
+                gap_end = (sx - unit_x * suit_half, sy - unit_y * suit_half)
+                paper_bridge_ratio = 1.0
+                if native_widescreen and gap_length >= 3.0:
                     bridge_samples: list[float] = []
                     for sample_index in range(1, 6):
                         fraction = sample_index / 6.0
@@ -782,7 +815,7 @@ class ScreenCardDetector:
                     paper_bridge_ratio = (
                         float(np.mean(bridge_samples)) if bridge_samples else 1.0
                     )
-                    if paper_bridge_ratio < 0.34:
+                    if paper_bridge_ratio < 0.25:
                         continue
 
                 if edge_validation_enabled:
@@ -810,6 +843,7 @@ class ScreenCardDetector:
                     "dx": float(dx),
                     "dy": float(dy),
                     "horizontal_gap": float(horizontal_gap),
+                    "layout": layout,
                     "paper_bridge_ratio": paper_bridge_ratio,
                     "geometry_penalty": float(geometry_penalty),
                 })
@@ -992,6 +1026,7 @@ class ScreenCardDetector:
                 "baseline_dy": pair["baseline_dy"],
                 "deskew_angle_degrees": pair["deskew_angle_degrees"],
                 "horizontal_gap": pair["horizontal_gap"],
+                "layout": pair["layout"],
             })
 
         pair_options.sort(key=lambda item: item["score"], reverse=True)
@@ -1024,20 +1059,53 @@ class ScreenCardDetector:
             ux, uy = float(np.cos(theta)), float(np.sin(theta))
             length = max(1.0, float(np.hypot(dx, dy)))
             ux_pair, uy_pair = dx / length, dy / length
-            along_start = -(rank_box[2] - rank_box[0]) / 2.0 - 4.0
-            along_end = (suit_box[2] - suit_box[0]) / 2.0 + 4.0
-            half_height = max(rank_box[3] - rank_box[1], suit_box[3] - suit_box[1]) * 0.62 + 5.0
-            index_start = np.array([rx + ux_pair * along_start, ry + uy_pair * along_start], dtype=np.float32)
-            index_end = np.array([sx + ux_pair * along_end, sy + uy_pair * along_end], dtype=np.float32)
-            index_down = np.asarray([-uy_pair, ux_pair], dtype=np.float32)
-            index_quad = np.array([
-                index_start - index_down * half_height,
-                index_end - index_down * half_height,
-                index_end + index_down * half_height,
-                index_start + index_down * half_height,
-            ], dtype=np.float32)
+            if option.get("layout") == "vertical":
+                along_start = -(rank_box[3] - rank_box[1]) / 2.0 - 4.0
+                along_end = (suit_box[3] - suit_box[1]) / 2.0 + 4.0
+                half_width = max(
+                    rank_box[2] - rank_box[0], suit_box[2] - suit_box[0]
+                ) * 0.72 + 5.0
+                index_start = np.array(
+                    [rx - ux_pair * along_start, ry - uy_pair * along_start],
+                    dtype=np.float32,
+                )
+                index_end = np.array(
+                    [sx + ux_pair * along_end, sy + uy_pair * along_end],
+                    dtype=np.float32,
+                )
+                index_right = np.asarray([uy_pair, -ux_pair], dtype=np.float32)
+                index_quad = np.array([
+                    index_start - index_right * half_width,
+                    index_start + index_right * half_width,
+                    index_end + index_right * half_width,
+                    index_end - index_right * half_width,
+                ], dtype=np.float32)
+            else:
+                along_start = -(rank_box[2] - rank_box[0]) / 2.0 - 4.0
+                along_end = (suit_box[2] - suit_box[0]) / 2.0 + 4.0
+                half_height = max(
+                    rank_box[3] - rank_box[1], suit_box[3] - suit_box[1]
+                ) * 0.62 + 5.0
+                index_start = np.array(
+                    [rx + ux_pair * along_start, ry + uy_pair * along_start],
+                    dtype=np.float32,
+                )
+                index_end = np.array(
+                    [sx + ux_pair * along_end, sy + uy_pair * along_end],
+                    dtype=np.float32,
+                )
+                index_down = np.asarray([-uy_pair, ux_pair], dtype=np.float32)
+                index_quad = np.array([
+                    index_start - index_down * half_height,
+                    index_end - index_down * half_height,
+                    index_end + index_down * half_height,
+                    index_start + index_down * half_height,
+                ], dtype=np.float32)
             card_quad = self._fan_card_quad(
-                rank_box, suit_box, float(option["deskew_angle_degrees"])
+                rank_box,
+                suit_box,
+                float(option["deskew_angle_degrees"]),
+                str(option.get("layout", "horizontal")),
             )
             # A clipped/partly hidden card may extend beyond the desktop edge.
             # Keep its reconstructed polygon inside the captured image.
@@ -1142,6 +1210,7 @@ class ScreenCardDetector:
                     "deskew_angle_degrees": round(float(item["deskew_angle_degrees"]), 2),
                     "distance": round(float(item["distance"]), 2),
                     "horizontal_gap": round(float(item["horizontal_gap"]), 2),
+                    "layout": item.get("layout", "horizontal"),
                     "paper_bridge_ratio": round(float(item.get("paper_bridge_ratio", 0.0)), 3),
                     "eligible": any(
                         option["rank_comp"]["id"] == item["rank_index"] + 1
