@@ -50,6 +50,7 @@ class VisionTests(unittest.TestCase):
             "trump": trump,
             "fan": fan,
             "right_edge_components": right_edge_components,
+            "right_edge_connected_components": fan.get("right_edge_cc_debug", []),
         })
 
         self.assertEqual(
