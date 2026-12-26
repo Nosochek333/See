@@ -515,7 +515,7 @@ class ScreenCardDetector:
 
                 sx1, _sy1, _sx2, _sy2 = suit_component["bbox"]
                 horizontal_gap = sx1 - rx2
-                if not (-28.0 <= horizontal_gap <= 48.0):
+                if not (-28.0 <= horizontal_gap <= 56.0):
                     continue
 
                 # Prefer the usual printed index spacing and a modest tilt,
