@@ -203,6 +203,24 @@ class ScreenCardDetector:
         return label, float(confidence)
 
 
+    def _classify_fan_component(
+        self,
+        crop: np.ndarray,
+        allowed_suits: set[str],
+        angle_degrees: float = 0.0,
+    ) -> tuple[str, str, float, float]:
+        """Classify rank and suit while calculating the HOG descriptor only once."""
+        image = crop
+        if abs(angle_degrees) >= 1.0:
+            image = self._rotate_glyph(crop, angle_degrees)
+        templates = self.recognizer.templates
+        combined = getattr(templates, "classify_rank_and_suit", None)
+        if callable(combined):
+            return combined(image, allowed_suits=allowed_suits)
+        rank, rank_confidence = templates.classify_rank(image)
+        suit, suit_confidence = templates.classify_suit(image, allowed=allowed_suits)
+        return rank, suit, float(rank_confidence), float(suit_confidence)
+
     @staticmethod
     def _axis_aligned_quad(bbox: tuple[int, int, int, int]) -> tuple[tuple[int, int], ...]:
         x1, y1, x2, y2 = bbox
@@ -313,9 +331,8 @@ class ScreenCardDetector:
                 })
 
         def classify_component(raw: dict[str, Any]) -> dict[str, Any]:
-            rank, rank_conf = self._classify_fan_glyph(raw["crop"], kind="rank")
-            suit, suit_conf = self._classify_fan_glyph(
-                raw["crop"], kind="suit", allowed_suits=raw["allowed_suits"]
+            rank, suit, rank_conf, suit_conf = self._classify_fan_component(
+                raw["crop"], raw["allowed_suits"]
             )
             return {
                 **raw,
@@ -428,14 +445,11 @@ class ScreenCardDetector:
             angle_degrees = float(option["angle"])
             # Rotate each glyph once by the angle measured between its rank and
             # suit. The same transform straightens both symbols on the card.
-            deskew_rank, deskew_rank_conf = self._classify_fan_glyph(
-                rank_comp["crop"], kind="rank", angle_degrees=angle_degrees
+            deskew_rank, _rank_as_suit, deskew_rank_conf, _rank_suit_conf = self._classify_fan_component(
+                rank_comp["crop"], rank_comp["allowed_suits"], angle_degrees
             )
-            deskew_suit, deskew_suit_conf = self._classify_fan_glyph(
-                suit_comp["crop"],
-                kind="suit",
-                allowed_suits=rank_comp["allowed_suits"],
-                angle_degrees=angle_degrees,
+            _suit_as_rank, deskew_suit, _suit_rank_conf, deskew_suit_conf = self._classify_fan_component(
+                suit_comp["crop"], rank_comp["allowed_suits"], angle_degrees
             )
 
             base_rank = rank_comp["rank"]
