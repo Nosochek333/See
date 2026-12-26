@@ -74,6 +74,29 @@ def _make_click_through(window: tk.Tk) -> None:
                      SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_FRAMECHANGED)
         if not ok:
             raise ctypes.WinError(ctypes.get_last_error())
+
+        # The overlay is drawn on the same desktop that DXcam captures.
+        # Exclude this top-level window from public screen-capture APIs so its
+        # labels and boxes are not misread as new card symbols on the next frame.
+        try:
+            set_affinity = user32.SetWindowDisplayAffinity
+            set_affinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+            set_affinity.restype = wintypes.BOOL
+            WDA_EXCLUDEFROMCAPTURE = 0x00000011
+            if set_affinity(hwnd, WDA_EXCLUDEFROMCAPTURE):
+                logger.info("Оверлей исключён из захвата экрана Windows.")
+            else:
+                logger.warning(
+                    "Windows не смогла исключить оверлей из захвата (код %d); "
+                    "если подписи влияют на распознавание, отключи F10.",
+                    ctypes.get_last_error(),
+                )
+        except Exception:
+            logger.warning(
+                "SetWindowDisplayAffinity недоступна; оверлей может попадать "
+                "в снимки экрана.",
+                exc_info=True,
+            )
     except Exception as exc:
         raise RuntimeError(f"Не удалось безопасно настроить прозрачное окно: {exc}") from exc
 
@@ -140,7 +163,7 @@ class OverlayApp:
             self.root.destroy()
             raise
         self.root.deiconify()
-        self.root.after(100, self._poll)
+        self.root.after(16, self._poll)
 
     def _key_pressed(self, virtual_key: int) -> bool:
         if os.name != "nt":
@@ -177,7 +200,7 @@ class OverlayApp:
             return
 
         self._draw()
-        self.root.after(100, self._poll)
+        self.root.after(16, self._poll)
 
     def _draw(self) -> None:
         self.canvas.delete("all")
@@ -339,7 +362,10 @@ class OverlayApp:
         report = {
             "timestamp": datetime.now().astimezone().isoformat(),
             "capture_origin": {"x": self.latest.origin_x, "y": self.latest.origin_y},
-            "capture_fps_estimate": round(float(self.latest.fps), 3),
+            "capture_fps_estimate": round(float(self.latest.capture_fps or self.latest.fps), 3),
+            "recognition_fps_estimate": round(float(self.latest.fps), 3),
+            "processing_ms": round(float(self.latest.processing_ms), 2),
+            "frame_sequence": int(self.latest.frame_sequence),
             "detection_count": len(self.latest.detections),
             "detections": [
                 {

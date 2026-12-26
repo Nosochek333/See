@@ -1,9 +1,0 @@
-__pycache__/
-*.py[cod]
-.venv/
-.cache/
-debug/*
-!debug/.gitkeep
-
-logs/*
-!logs/.gitkeep
