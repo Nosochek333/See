@@ -78,8 +78,11 @@ def detect_opponent_card_count(frame: np.ndarray, templates) -> tuple[int | None
     height, width = frame.shape[:2]
     # The Yandex table places the count inside the lower green half of the
     # opponent nameplate near the horizontal centre of a 16:9 game viewport.
-    x1, x2 = int(width * 0.414), int(width * 0.442)
-    y1, y2 = int(height * 0.274), int(height * 0.307)
+    # The digit "5" is immediately to the LEFT of the word "КАРТ".
+    # Keep the crop tightly on that glyph; the previous wider crop included
+    # the K/A letters and the classifier occasionally returned "10".
+    x1, x2 = int(width * 0.394), int(width * 0.414)
+    y1, y2 = int(height * 0.274), int(height * 0.309)
     crop = frame[max(0, y1):min(height, y2), max(0, x1):min(width, x2)]
     if crop.size == 0:
         return None, 0.0
