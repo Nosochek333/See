@@ -15,6 +15,7 @@ class VisionConfig:
     min_card_area: int = 1800
     max_candidates: int = 24
     min_confidence: float = 0.56
+    recognition_workers: int = 6
     show_confidence: bool = True
     show_boxes: bool = True
     debug_directory: str = "debug"
@@ -54,6 +55,7 @@ def load_config(path: Path) -> VisionConfig:
         min_card_area=get_int(screen, "min_card_area", 1800, 150, 100000),
         max_candidates=get_int(screen, "max_candidates", 24, 1, 100),
         min_confidence=get_float(screen, "min_confidence", 0.56, 0.05, 0.95),
+        recognition_workers=get_int(screen, "recognition_workers", 6, 2, 12),
         show_confidence=get_bool(overlay, "show_confidence", True),
         show_boxes=get_bool(overlay, "show_boxes", True),
         debug_directory=str(overlay.get("debug_directory", "debug")),
