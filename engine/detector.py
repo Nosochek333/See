@@ -562,7 +562,11 @@ class ScreenCardDetector:
         diag["suit"] = best_suit if best_suit != "?" else None
         diag["confidence"] = round(best_confidence, 4)
         diag["rotation_degrees"] = best_angle
-        if best_suit != "?" and best_confidence >= 0.58:
+        # The ink colour has already restricted the allowed suit family.
+        # The exposed side card is clipped, so allow a small confidence margin.
+        minimum_suit_confidence = 0.54 if allowed_suits is not None else 0.58
+        diag["minimum_suit_confidence"] = minimum_suit_confidence
+        if best_suit != "?" and best_confidence >= minimum_suit_confidence:
             diag["detected"] = True
             diag["status"] = "detected"
         else:
@@ -683,13 +687,58 @@ class ScreenCardDetector:
                 crop = frame[y:y + glyph_h, x:x + glyph_w]
                 if crop.size == 0:
                     continue
-                raw_components.append({
-                    "color": color_name,
-                    "bbox": (x, y, x + glyph_w, y + glyph_h),
-                    "center": (cx, cy),
-                    "area": area,
-                    "crop": crop,
-                })
+
+                # Face-card artwork can touch the Q/K index and turn it into
+                # one oversized connected component. Try a tiny morphology
+                # opening on these blobs to recover the individual glyphs.
+                # If at least one usable fragment is found, use the fragments
+                # rather than the fused parent so portrait ink cannot become
+                # a false rank.
+                fragments: list[dict[str, Any]] = []
+                if native_widescreen and area >= 380 and (glyph_w >= 24 or glyph_h >= 36):
+                    local_mask = mask[
+                        y_local:y_local + glyph_h,
+                        x_local:x_local + glyph_w,
+                    ]
+                    opened = cv2.morphologyEx(
+                        local_mask,
+                        cv2.MORPH_OPEN,
+                        cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2)),
+                    )
+                    part_count, _part_labels, part_stats, _part_centers = (
+                        cv2.connectedComponentsWithStats(opened, 8)
+                    )
+                    for part_index in range(1, part_count):
+                        px, py, part_w, part_h, part_area = map(
+                            int, part_stats[part_index]
+                        )
+                        if not (35 <= part_area <= 360 and 5 <= part_w <= 30 and 7 <= part_h <= 38):
+                            continue
+                        part_x, part_y = x + px, y + py
+                        fragments.append({
+                            "color": color_name,
+                            "bbox": (part_x, part_y, part_x + part_w, part_y + part_h),
+                            "center": (
+                                part_x + part_w / 2.0,
+                                part_y + part_h / 2.0,
+                            ),
+                            "area": part_area,
+                            "crop": frame[
+                                part_y:part_y + part_h,
+                                part_x:part_x + part_w,
+                            ],
+                        })
+
+                if fragments:
+                    raw_components.extend(fragments)
+                else:
+                    raw_components.append({
+                        "color": color_name,
+                        "bbox": (x, y, x + glyph_w, y + glyph_h),
+                        "center": (cx, cy),
+                        "area": area,
+                        "crop": crop,
+                    })
 
         # Merge tiny horizontal fragments such as the "1" and "0" in a
         # two-character rank. The very small gap limit avoids joining a rank
