@@ -149,6 +149,7 @@ class VisionTests(unittest.TestCase):
             "USER_SCREEN_2_RESULT",
             {
                 "shape": list(frame.shape),
+                "trump": diagnostics.get("trump", {}),
                 "detections": [
                     {
                         "card": f"{item.rank}{item.suit}",
