@@ -420,10 +420,10 @@ class ScreenCardDetector:
 
         # The exposed face is a narrow white sliver immediately to the right
         # of the back. The lower part of that sliver contains the suit glyph.
-        symbol_x1 = min(width, x2 + max(1, int(round(deck_width * 0.14))))
-        symbol_x2 = min(width, x2 + max(10, int(round(deck_width * 0.84))))
+        symbol_x1 = min(width, x2 + max(1, int(round(deck_width * 0.17))))
+        symbol_x2 = min(width, x2 + max(10, int(round(deck_width * 0.86))))
         symbol_y1 = min(height, y1 + int(round(deck_height * 0.55)))
-        symbol_y2 = min(height, y1 + int(round(deck_height * 0.90)))
+        symbol_y2 = min(height, y1 + int(round(deck_height * 0.89)))
         if symbol_x2 <= symbol_x1 or symbol_y2 <= symbol_y1:
             diag.update({
                 "status": "exposed_trump_crop_out_of_bounds",
