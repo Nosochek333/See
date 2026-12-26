@@ -259,7 +259,7 @@ class VisionTests(unittest.TestCase):
                 angle, resample=Image.Resampling.BICUBIC,
                 expand=True, fillcolor=(30, 95, 55),
             )
-            canvas.paste(rotated, (45 + index * 66, 565 + index * 3))
+            canvas.paste(rotated, (45 + index * 82, 565 + index * 3))
 
         frame = cv2.cvtColor(np.asarray(canvas), cv2.COLOR_RGB2BGR)
         detector = ScreenCardDetector(

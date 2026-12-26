@@ -428,9 +428,9 @@ class ScreenCardDetector:
         geometric_pairs: list[dict[str, Any]] = []
         for candidates_for_rank in geometric_by_rank.values():
             candidates_for_rank.sort(key=lambda item: item["geometry_penalty"])
-            geometric_pairs.extend(candidates_for_rank[:6])
+            geometric_pairs.extend(candidates_for_rank[:10])
         geometric_pairs.sort(key=lambda item: item["geometry_penalty"])
-        geometric_pairs = geometric_pairs[:96]
+        geometric_pairs = geometric_pairs[:128]
 
         pairable_indices = rank_candidate_indices | suit_candidate_indices
         components: list[dict[str, Any]] = []
@@ -453,48 +453,73 @@ class ScreenCardDetector:
         pair_inputs: list[np.ndarray] = []
         pair_roles: list[str] = []
         pair_allowed_suits: list[set[str] | None] = []
-        for pair in geometric_pairs:
+        pair_views: list[tuple[int, float]] = []
+        for pair_index, pair in enumerate(geometric_pairs):
             rank_component = raw_components[pair["rank_index"]]
             suit_component = raw_components[pair["suit_index"]]
-            # Rotate each crop by the measured card angle, not a fixed set of
-            # guesses. OpenCV's positive angle straightens a line descending
-            # from left to right in screen coordinates.
-            deskew = pair["angle_degrees"]
-            pair_inputs.append(self._rotate_glyph(rank_component["crop"], deskew))
-            pair_roles.append("rank")
-            pair_allowed_suits.append(None)
+            # Keep the raw crop as a fallback and test both independent angle
+            # estimators. This protects symbols whose font silhouette shifts
+            # the connected-component centre or bottom edge away from baseline.
+            views = [0.0, pair["center_angle_degrees"], pair["angle_degrees"]]
+            unique_views: list[float] = []
+            for view in views:
+                normalized_view = 0.0 if abs(view) < 1.5 else float(view)
+                if not any(abs(normalized_view - old) < 2.0 for old in unique_views):
+                    unique_views.append(normalized_view)
+            for view_angle in unique_views:
+                pair_inputs.append(self._rotate_glyph(rank_component["crop"], view_angle))
+                pair_roles.append("rank")
+                pair_allowed_suits.append(None)
+                pair_views.append((pair_index, view_angle))
 
-            pair_inputs.append(self._rotate_glyph(suit_component["crop"], deskew))
-            pair_roles.append("suit")
-            pair_allowed_suits.append(
-                {"H", "D"} if suit_component["color"] == "red" else {"S", "C"}
-            )
+                pair_inputs.append(self._rotate_glyph(suit_component["crop"], view_angle))
+                pair_roles.append("suit")
+                pair_allowed_suits.append(
+                    {"H", "D"} if suit_component["color"] == "red" else {"S", "C"}
+                )
+                pair_views.append((pair_index, view_angle))
 
         pair_features = templates.extract_features(pair_inputs, executor=executor)
         pair_classifications = templates.classify_features(
             pair_features, pair_roles, pair_allowed_suits
         )
+        best_predictions: list[dict[str, Any]] = [
+            {
+                "rank_result": ("?", 0.0),
+                "suit_result": ("?", 0.0),
+                "rank_angle": 0.0,
+                "suit_angle": 0.0,
+            }
+            for _ in geometric_pairs
+        ]
+        for (pair_index, view_angle), role, classification in zip(
+            pair_views, pair_roles, pair_classifications
+        ):
+            result = classification[0] if role == "rank" else classification[1]
+            current = best_predictions[pair_index]
+            result_key = "rank_result" if role == "rank" else "suit_result"
+            angle_key = "rank_angle" if role == "rank" else "suit_angle"
+            if result[1] > current[result_key][1]:
+                current[result_key] = result
+                current[angle_key] = view_angle
+
         pair_predictions: list[dict[str, Any]] = []
         for pair_index, pair in enumerate(geometric_pairs):
-            pair_predictions.append({
-                **pair,
-                "rank_result": pair_classifications[pair_index * 2][0],
-                "suit_result": pair_classifications[pair_index * 2 + 1][1],
-            })
+            pair_predictions.append({**pair, **best_predictions[pair_index]})
 
-        # The angle from the pair is a first estimate. For low-confidence
-        # glyphs, refine it in a narrow +/-8 degree neighbourhood. Only the
-        # uncertain role is re-evaluated, and all retries are batched.
+        # The best of raw, centre-derived and baseline-derived views is the
+        # starting point. For low-confidence glyphs, refine it in a narrow
+        # +/-8 degree neighbourhood. Only the uncertain role is re-evaluated.
         rotation_jobs: list[tuple[int, str, float]] = []
         for pair_index, pair in enumerate(pair_predictions):
             if pair["rank_result"][1] < 0.78:
                 rotation_jobs.extend(
-                    (pair_index, "rank", pair["angle_degrees"] + offset)
+                    (pair_index, "rank", pair["rank_angle"] + offset)
                     for offset in (-8.0, 8.0)
                 )
             if pair["suit_result"][1] < 0.78:
                 rotation_jobs.extend(
-                    (pair_index, "suit", pair["angle_degrees"] + offset)
+                    (pair_index, "suit", pair["suit_angle"] + offset)
                     for offset in (-8.0, 8.0)
                 )
 
@@ -523,15 +548,20 @@ class ScreenCardDetector:
             retry_results = templates.classify_features(
                 retry_features, retry_roles, retry_allowed
             )
-            for (pair_index, role, _angle), result in zip(rotation_jobs, retry_results):
+            for (pair_index, role, adjusted_angle), result in zip(rotation_jobs, retry_results):
                 pair = pair_predictions[pair_index]
-                current = pair["rank_result"] if role == "rank" else pair["suit_result"]
+                current_key = "rank_result" if role == "rank" else "suit_result"
+                angle_key = "rank_angle" if role == "rank" else "suit_angle"
+                current = pair[current_key]
                 candidate = result[0] if role == "rank" else result[1]
                 if candidate[1] > current[1]:
-                    if role == "rank":
-                        pair["rank_result"] = candidate
-                    else:
-                        pair["suit_result"] = candidate
+                    pair[current_key] = candidate
+                    pair[angle_key] = adjusted_angle
+
+        for pair in pair_predictions:
+            pair["deskew_angle_degrees"] = (
+                pair["rank_angle"] + pair["suit_angle"]
+            ) / 2.0
 
         classification_ms = (time.perf_counter() - classification_started) * 1000.0
 
@@ -565,7 +595,7 @@ class ScreenCardDetector:
                 "angle_degrees": pair["angle_degrees"],
                 "center_angle_degrees": pair["center_angle_degrees"],
                 "baseline_dy": pair["baseline_dy"],
-                "deskew_angle_degrees": pair["angle_degrees"],
+                "deskew_angle_degrees": pair["deskew_angle_degrees"],
                 "horizontal_gap": pair["horizontal_gap"],
             })
 
