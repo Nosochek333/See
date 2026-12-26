@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import ctypes
 import logging
 from typing import Any, Iterable
 
@@ -218,6 +219,13 @@ class DurakAdvisorController:
         if self.state is None:
             self.status = "Проверьте карты, козырь и число соперника, затем сформируйте позицию."
             return
+        if (
+            observation.opponent_count is not None
+            and observation.opponent_count_confidence >= 0.52
+        ):
+            self.state.opponent_count = max(
+                0, min(self.state.deck_size, observation.opponent_count)
+            )
         self._reconcile_live_changes()
 
     def initialize(
@@ -226,6 +234,7 @@ class DurakAdvisorController:
         trump_rank: str,
         opponent_count: int,
         deck_size: int = 36,
+        deck_count: int | None = None,
         variant: str = "transfer",
         attacker: str = "auto",
     ) -> GameState:
@@ -258,9 +267,16 @@ class DurakAdvisorController:
             raise ValueError("Неизвестный атакующий игрок.")
 
         visible_table = set(table)
-        deck_count = max(
+        inferred_deck_count = max(
             0, deck_size - len(hand) - opponent_count - len(visible_table)
         )
+        if deck_count is None:
+            deck_count = inferred_deck_count
+            self.status = (
+                "Позиция загружена; остаток колоды оценён без учёта неизвестного сброса."
+            )
+        if not 0 <= deck_count <= deck_size:
+            raise ValueError(f"Количество карт в колоде должно быть от 0 до {deck_size}.")
         self.state = GameState(
             deck_size=deck_size,
             variant=variant,
@@ -284,21 +300,40 @@ class DurakAdvisorController:
         self.recalculate()
         return self.state
 
+    def _position_key(self) -> tuple[Any, ...] | None:
+        state = self.state
+        if state is None:
+            return None
+        return (
+            state.deck_size, state.variant, tuple(sorted(map(str, state.your_hand))),
+            state.opponent_count, str(state.trump_card), state.attacker,
+            state.deck_count, tuple(sorted(map(str, state.opponent_known))),
+            tuple(sorted(map(str, state.opponent_played))),
+            tuple(sorted(map(str, state.discard))),
+            tuple((str(pair.attack), str(pair.defense) if pair.defense else None) for pair in state.table),
+            state.phase, state.defender_hand_start, state.finished,
+        )
+
     def recalculate(self) -> list:
         if self.state is None:
             self.last_recommendations = []
-        else:
-            try:
-                self.last_recommendations = recommend(self.state)
-                self.status = (
-                    "Расчёт обновлён."
-                    if self.state.current_player == "you"
-                    else "Ожидается ход соперника."
-                )
-            except Exception as exc:
-                logger.exception("Ошибка расчёта позиции")
-                self.last_recommendations = []
-                self.status = f"Ошибка расчёта: {exc}"
+            self._cached_position_key = None
+            return self.last_recommendations
+        position_key = self._position_key()
+        if position_key == getattr(self, "_cached_position_key", None):
+            return self.last_recommendations
+        try:
+            self.last_recommendations = recommend(self.state)
+            self.status = (
+                "Расчёт обновлён."
+                if self.state.current_player == "you"
+                else "Ожидается ход соперника."
+            )
+        except Exception as exc:
+            logger.exception("Ошибка расчёта позиции")
+            self.last_recommendations = []
+            self.status = f"Ошибка расчёта: {exc}"
+        self._cached_position_key = position_key
         return self.last_recommendations
 
     def _reconcile_live_changes(self) -> None:
@@ -325,12 +360,16 @@ class DurakAdvisorController:
                 self._apply_visible_action("you", action, card)
 
         # A new face-up table card not belonging to our hand is a visible
-        # opponent play. The game phase disambiguates attack from defence.
+        # opponent play. During our defence the attacker may throw in another
+        # card even though the current player remains the defender.
         state_table = set(state.table_cards)
         for card in sorted(observed_table - state_table, key=str):
             if card in state.your_hand:
                 continue
-            if state.current_player != "opponent":
+            opponent_attack_during_our_defence = (
+                state.phase == "defend" and state.attacker == "opponent"
+            )
+            if state.current_player != "opponent" and not opponent_attack_during_our_defence:
                 continue
             action = "attack"
             if state.phase == "defend" and state.defender == "opponent":
@@ -418,6 +457,7 @@ class DurakAdvisorController:
 
     def reset(self) -> None:
         self.state = None
+        self._cached_position_key = None
         self._last_hand.clear()
         self._last_table.clear()
         self.status = "Позиция сброшена. Наблюдение продолжается."
@@ -438,8 +478,20 @@ class DurakAdvisorPanel:
         self.window.geometry("360x740+8+80")
         self.window.minsize(320, 560)
         self.window.attributes("-topmost", True)
+        self.window.attributes("-alpha", 0.94)
         self.window.configure(bg="#101820")
         self.window.protocol("WM_DELETE_WINDOW", self.hide)
+        try:
+            # The adviser must not be captured and recognized as part of the game.
+            user32 = ctypes.windll.user32
+            hwnd = self.window.winfo_id()
+            if not user32.SetWindowDisplayAffinity(hwnd, 0x00000011):
+                logger.warning(
+                    "Windows не смогла исключить панель Durak AI из захвата (код %d)",
+                    ctypes.get_last_error(),
+                )
+        except Exception:
+            logger.warning("Не удалось исключить панель Durak AI из захвата.", exc_info=True)
         self._build()
 
     def _build(self) -> None:
@@ -499,6 +551,7 @@ class DurakAdvisorPanel:
         self.trump_rank_var = tk.StringVar(value="?")
         self.opponent_count_var = tk.StringVar(value="6")
         self.deck_size_var = tk.StringVar(value="36")
+        self.deck_count_var = tk.StringVar(value="")
         self.variant_var = tk.StringVar(value="transfer")
         self.attacker_var = tk.StringVar(value="auto")
 
@@ -530,6 +583,15 @@ class DurakAdvisorPanel:
             row, textvariable=self.variant_var,
             values=("transfer", "throw"), width=9, state="readonly",
         ).pack(side="right", padx=5)
+
+        row = tk.Frame(settings, bg=bg)
+        row.pack(fill="x", padx=7, pady=4)
+        tk.Label(row, text="Карт в колоде (необязательно)", bg=bg, fg=text).pack(side="left")
+        tk.Entry(
+            row, textvariable=self.deck_count_var, width=6,
+            bg="#263640", fg=text, insertbackground=text,
+            relief="flat", justify="center",
+        ).pack(side="right")
 
         row = tk.Frame(settings, bg=bg)
         row.pack(fill="x", padx=7, pady=4)
@@ -606,6 +668,10 @@ class DurakAdvisorPanel:
                 trump_rank=self.trump_rank_var.get(),
                 opponent_count=opponent_count,
                 deck_size=int(self.deck_size_var.get()),
+                deck_count=(
+                    int(self.deck_count_var.get())
+                    if self.deck_count_var.get().strip() else None
+                ),
                 variant=self.variant_var.get(),
                 attacker=self.attacker_var.get(),
             )
@@ -671,8 +737,7 @@ class DurakAdvisorPanel:
         self.opponent_var.set(str(state.opponent_count))
         self.stock_var.set(f"{state.deck_count} карт")
         self.status_var.set(self.controller.status)
-        self.controller.recalculate()
-        options = self.controller.last_recommendations
+        options = self.controller.recalculate()
         if not options:
             self.best_var.set(
                 "ОЖИДАНИЕ ХОДА СОПЕРНИКА"
