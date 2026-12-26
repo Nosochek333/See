@@ -1,0 +1,466 @@
+from __future__ import annotations
+
+import ctypes
+import json
+import logging
+import os
+import queue
+import time
+from datetime import datetime
+from pathlib import Path
+import tkinter as tk
+
+import cv2
+import numpy as np
+
+from .card_recognizer import warp_card
+from .config import VisionConfig
+from .detector import CardDetection
+from .language import LanguagePack
+from .worker import CaptureWorker, WorkerResult
+
+
+_COLOR_KEY = "#ff00ff"
+logger = logging.getLogger("card_screen_vision.overlay")
+
+
+def _make_click_through(window: tk.Tk) -> None:
+    """Make the actual top-level HWND click-through without changing its alpha mode.
+
+    Tk owns the layered-window/color-key setup. Forcing WS_EX_LAYERED manually
+    on Tk's child HWND can break color-key transparency on some Windows builds.
+    """
+    if os.name != "nt":
+        raise RuntimeError("The transparent desktop overlay is supported on Windows only.")
+
+    try:
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        get_ancestor = user32.GetAncestor
+        get_ancestor.argtypes = [wintypes.HWND, wintypes.UINT]
+        get_ancestor.restype = wintypes.HWND
+
+        hwnd = get_ancestor(wintypes.HWND(window.winfo_id()), 2)  # GA_ROOT
+        if not hwnd:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+        get_long = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
+        set_long = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
+        get_long.argtypes = [wintypes.HWND, ctypes.c_int]
+        get_long.restype = ctypes.c_ssize_t
+        set_long.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+        set_long.restype = ctypes.c_ssize_t
+
+        GWL_EXSTYLE = -20
+        WS_EX_TRANSPARENT = 0x00000020
+        WS_EX_TOOLWINDOW = 0x00000080
+        style = get_long(hwnd, GWL_EXSTYLE)
+        if not set_long(hwnd, GWL_EXSTYLE, style | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW):
+            error = ctypes.get_last_error()
+            if error:
+                raise ctypes.WinError(error)
+
+        set_pos = user32.SetWindowPos
+        set_pos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                            ctypes.c_int, ctypes.c_int, wintypes.UINT]
+        set_pos.restype = wintypes.BOOL
+        SWP_NOSIZE = 0x0001
+        SWP_NOMOVE = 0x0002
+        SWP_NOACTIVATE = 0x0010
+        SWP_FRAMECHANGED = 0x0020
+        HWND_TOPMOST = wintypes.HWND(-1)
+        ok = set_pos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_FRAMECHANGED)
+        if not ok:
+            raise ctypes.WinError(ctypes.get_last_error())
+    except Exception as exc:
+        raise RuntimeError(f"Не удалось безопасно настроить прозрачное окно: {exc}") from exc
+
+
+class OverlayApp:
+    def __init__(
+        self,
+        language: LanguagePack,
+        config: VisionConfig,
+        worker: CaptureWorker,
+        output_queue: queue.Queue,
+        stop_event,
+    ) -> None:
+        self.language = language
+        self.config = config
+        self.worker = worker
+        self.output_queue = output_queue
+        self.stop_event = stop_event
+        if os.name != "nt":
+            raise RuntimeError("Для экранного прозрачного оверлея требуется Windows 10/11.")
+
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.root.title("Распознавание игральных карт")
+        self.root.overrideredirect(True)
+        self.root.attributes("-topmost", True)
+        self.root.configure(bg=_COLOR_KEY)
+        try:
+            self.root.attributes("-transparentcolor", _COLOR_KEY)
+        except tk.TclError as exc:
+            self.root.destroy()
+            raise RuntimeError(
+                "Tkinter в этой сборке не поддерживает прозрачный цвет окна. "
+                "Оверлей не будет показан, чтобы не перекрывать рабочий стол."
+            ) from exc
+
+        self.screen_width = self.root.winfo_screenwidth()
+        self.screen_height = self.root.winfo_screenheight()
+        self.origin_x = 0
+        self.origin_y = 0
+        self.root.geometry(f"{self.screen_width}x{self.screen_height}+0+0")
+        self.canvas = tk.Canvas(
+            self.root,
+            width=self.screen_width,
+            height=self.screen_height,
+            bg=_COLOR_KEY,
+            highlightthickness=0,
+            bd=0,
+        )
+        self.canvas.pack(fill="both", expand=True)
+
+        self.latest: WorkerResult | None = None
+        self.show_boxes = config.show_boxes
+        self.show_labels = True
+        self.paused = False
+        self._key_states: dict[int, bool] = {}
+        self._last_error = ""
+        self._geometry_set = False
+        self._dirty = True
+        self._last_frame_sequence = -1
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+        self.root.update_idletasks()
+        try:
+            _make_click_through(self.root)
+        except Exception:
+            self.root.destroy()
+            raise
+        self.root.deiconify()
+        self.root.after(6, self._poll)
+
+    def _key_pressed(self, virtual_key: int) -> bool:
+        if os.name != "nt":
+            return False
+        try:
+            down = bool(ctypes.windll.user32.GetAsyncKeyState(virtual_key) & 0x8000)
+        except Exception:
+            return False
+        was_down = self._key_states.get(virtual_key, False)
+        self._key_states[virtual_key] = down
+        return down and not was_down
+
+    def _poll(self) -> None:
+        received = False
+        try:
+            while True:
+                result = self.output_queue.get_nowait()
+                if result is not self.latest:
+                    self.latest = result
+                    received = True
+        except queue.Empty:
+            pass
+        if received:
+            self._dirty = True
+
+        if self._key_pressed(0x77):  # F8 pause/resume
+            self.paused = not self.paused
+            self.worker.paused = self.paused
+            print("Анализ приостановлен." if self.paused else "Анализ возобновлён.")
+        if self._key_pressed(0x78):  # F9 save full diagnostics
+            try:
+                self._save_debug()
+            except Exception:
+                logger.exception("Не удалось сохранить диагностический пакет F9")
+                print("Не удалось сохранить диагностику. Подробности: logs/card_screen_vision.log")
+        if self._key_pressed(0x79):  # F10 toggle labels
+            self.show_labels = not self.show_labels
+            self._dirty = True
+        if self._key_pressed(0x7B):  # F12 exit
+            self.close()
+            return
+
+        if self._dirty:
+            self._draw()
+            self._dirty = False
+        self.root.after(6, self._poll)
+
+    def _draw(self) -> None:
+        self.canvas.delete("all")
+        if self.paused or self.latest is None:
+            return
+        if not self._geometry_set and self.latest.frame is not None:
+            frame_h, frame_w = self.latest.frame.shape[:2]
+            self.screen_width, self.screen_height = frame_w, frame_h
+            self.origin_x, self.origin_y = self.latest.origin_x, self.latest.origin_y
+            geometry = f"{frame_w}x{frame_h}{self.origin_x:+d}{self.origin_y:+d}"
+            self.root.geometry(geometry)
+            self.canvas.configure(width=frame_w, height=frame_h)
+            self._geometry_set = True
+
+        if self.latest.error:
+            if self.latest.error != self._last_error:
+                print(f"Ошибка захвата экрана: {self.latest.error}")
+                logger.error("Ошибка захвата экрана: %s", self.latest.error)
+                self._last_error = self.latest.error
+            return
+        self._last_error = ""
+        detections = self.latest.detections
+        for detection in detections:
+            quad = list(detection.quad)
+            if self.show_boxes:
+                for i in range(4):
+                    x1, y1 = quad[i]
+                    x2, y2 = quad[(i + 1) % 4]
+                    self.canvas.create_line(x1, y1, x2, y2, fill="#27e36b", width=2)
+            if not self.show_labels:
+                continue
+            label = self.language.card_name(detection.rank, detection.suit)
+            if self.config.show_confidence:
+                label += f"  {detection.confidence * 100:.0f}%"
+            x1 = max(2, min(p[0] for p in quad))
+            y1 = max(2, min(p[1] for p in quad) - 25)
+            text_id = self.canvas.create_text(
+                x1 + 6, y1 + 3,
+                text=label,
+                anchor="nw",
+                fill="#ffffff",
+                font=("Segoe UI", 11, "bold"),
+            )
+            bbox = self.canvas.bbox(text_id)
+            if bbox:
+                self.canvas.create_rectangle(
+                    bbox[0] - 4, bbox[1] - 2, bbox[2] + 4, bbox[3] + 2,
+                    fill="#14251b", outline="#27e36b", width=1,
+                )
+                self.canvas.tag_raise(text_id)
+
+        pipeline = (self.latest.diagnostics or {}).get("pipeline", {})
+        capture_rate = self.latest.capture_fps or pipeline.get("capture_fps", 0.0)
+        hand_rate = self.latest.hand_fps or pipeline.get("hand_fps", 0.0)
+        full_rate = self.latest.full_fps or pipeline.get("full_scan_fps", 0.0)
+        status = (
+            f"Захват: {capture_rate:.0f} Гц  |  "
+            f"Рука: {hand_rate:.0f} Гц  |  "
+            f"Стол: {full_rate:.0f} Гц"
+        )
+        self.canvas.create_text(
+            12, 12, text=status, anchor="nw", fill="#ffffff",
+            font=("Segoe UI", 10, "bold"),
+        )
+
+    def _save_debug(self) -> None:
+        if self.latest is None or self.latest.frame is None:
+            print("Снимок экрана ещё не получен. Подожди первый кадр и нажми F9 ещё раз.")
+            logger.warning("F9 нажата до получения первого снимка экрана")
+            return
+
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        base_directory = Path(self.config.debug_directory)
+        session_directory = base_directory / f"diagnostics_{stamp}"
+        session_directory.mkdir(parents=True, exist_ok=True)
+        frame = self.latest.frame
+        saved: list[str] = []
+
+        def save_image(path: Path, image) -> None:
+            if image is None or getattr(image, "size", 0) == 0:
+                return
+            if cv2.imwrite(str(path), image):
+                saved.append(path.name)
+            else:
+                logger.error("Не удалось записать диагностическое изображение: %s", path)
+
+        save_image(session_directory / "screen.png", frame)
+
+        # Draw every rectangle that passed geometric filters, not only recognized cards.
+        annotated = frame.copy()
+        diagnostics = self.latest.diagnostics or {}
+        candidates = diagnostics.get("candidates", [])
+        for index, candidate in enumerate(candidates, start=1):
+            quad = candidate.get("quad")
+            if not quad or len(quad) != 4:
+                continue
+            points = np.array(quad, dtype=__import__("numpy").int32).reshape((-1, 1, 2))
+            status = candidate.get("status", "")
+            recognition_status = candidate.get("recognition_status", "")
+            status_ru = {
+                "recognized": "распознано",
+                "below_min_confidence": "низкая уверенность",
+                "unknown_rank_or_suit": "неизвестный ранг/масть",
+                "not_white_card_surface": "не игровая карта",
+                "outside_detected_green_table": "за границами стола",
+                "warp_failed": "не удалось выровнять",
+                "selected_for_recognition": "проверяется",
+                "duplicate_overlap": "повторный контур",
+                "duplicate_full_card": "уже найдено целиком",
+                "replaced_weaker_full_card": "уверенность улучшена по индексу",
+                "replaced_mismatched_full_card": "исправлено по индексу",
+            }.get(recognition_status or status, recognition_status or status or "кандидат")
+            if recognition_status == "recognized":
+                color = (0, 255, 0)
+            elif recognition_status in {"outside_detected_green_table", "not_white_card_surface"}:
+                color = (0, 0, 255)
+            elif status == "duplicate_overlap":
+                color = (0, 190, 255)
+            elif status == "selected_for_recognition":
+                color = (255, 220, 0)
+            else:
+                color = (255, 150, 0)
+            cv2.polylines(annotated, [points], True, color, 2, cv2.LINE_AA)
+            x1, y1 = candidate.get("bbox", [0, 0, 0, 0])[:2]
+            cv2.putText(
+                annotated,
+                f"{index}:{candidate.get('recognized_rank', '?')}{candidate.get('recognized_suit', '?')} "
+                f"{status_ru}",
+                (max(0, int(x1)), max(16, int(y1) - 4)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.42,
+                color,
+                1,
+                cv2.LINE_AA,
+            )
+        for detection in self.latest.detections:
+            pts = np.array(detection.quad, dtype=__import__("numpy").int32).reshape((-1, 1, 2))
+            cv2.polylines(annotated, [pts], True, (255, 0, 255), 3, cv2.LINE_AA)
+        save_image(session_directory / "candidates.png", annotated)
+
+        for name, mask in (self.latest.debug_masks or {}).items():
+            safe_name = "".join(ch if ch.isalnum() or ch in "_-" else "_" for ch in name)
+            filename = "working_frame.png" if name == "working_frame" else f"mask_{safe_name}.png"
+            save_image(session_directory / filename, mask)
+
+        # Save a separate crop for every strongest geometric candidate. This helps
+        # distinguish a detector miss from an overly strict recognition threshold.
+        for index, candidate in enumerate(candidates[:40], start=1):
+            bbox = candidate.get("bbox")
+            if not bbox or len(bbox) != 4:
+                continue
+            x1, y1, x2, y2 = [int(value) for value in bbox]
+            h, w = frame.shape[:2]
+            x1, x2 = max(0, min(w, x1)), max(0, min(w, x2))
+            y1, y2 = max(0, min(h, y1)), max(0, min(h, y2))
+            quad = candidate.get("quad")
+            if x2 > x1 and y2 > y1:
+                crop = frame[y1:y2, x1:x2]
+                save_image(session_directory / f"candidate_{index:02d}_{candidate.get('mask', 'mask')}.png", crop)
+            if candidate.get("mask") == "fan-index":
+                for part_name in ("rank", "suit"):
+                    part_box = candidate.get(f"{part_name}_component_bbox")
+                    if part_box and len(part_box) == 4:
+                        px1, py1, px2, py2 = map(int, part_box)
+                        px1, px2 = max(0, min(w, px1)), max(0, min(w, px2))
+                        py1, py2 = max(0, min(h, py1)), max(0, min(h, py2))
+                        if px2 > px1 and py2 > py1:
+                            save_image(session_directory / f"fan_{index:02d}_{part_name}.png", frame[py1:py2, px1:px2])
+            elif quad and len(quad) == 4:
+                warped = warp_card(frame, np.asarray(quad, dtype=np.float32))
+                save_image(session_directory / f"warped_candidate_{index:02d}.png", warped)
+
+        report = {
+            "timestamp": datetime.now().astimezone().isoformat(),
+            "capture_origin": {"x": self.latest.origin_x, "y": self.latest.origin_y},
+            "capture_fps_estimate": round(float(self.latest.fps), 3),
+            "detection_count": len(self.latest.detections),
+            "detections": [
+                {
+                    "rank": item.rank,
+                    "suit": item.suit,
+                    "confidence": round(float(item.confidence), 4),
+                    "rank_confidence": round(float(item.rank_confidence), 4),
+                    "suit_confidence": round(float(item.suit_confidence), 4),
+                    "bbox": list(item.bbox),
+                }
+                for item in self.latest.detections
+            ],
+            "diagnostics": diagnostics,
+            "saved_images": saved,
+        }
+        json_path = session_directory / "diagnostics.json"
+        json_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        mask_lines = []
+        for name, stats in diagnostics.get("masks", {}).items():
+            mask_lines.append(
+                f"{name}: контуров={stats.get('contours_total', 0)}, "
+                f"проверено={stats.get('contours_examined', 0)}, "
+                f"геометрия_пройдена={stats.get('passed_geometry', 0)}, "
+                f"слишком_мало={stats.get('reject_rect_too_small', 0)}, "
+                f"неверная_пропорция={stats.get('reject_aspect_ratio', 0)}, "
+                f"неверная_заполненность={stats.get('reject_fill_ratio', 0)}"
+            )
+        report_text = [
+            "РАСПОЗНАВАНИЕ ИГРАЛЬНЫХ КАРТ — ОТЧЁТ ДИАГНОСТИКИ",
+            f"Размер исходного кадра: {diagnostics.get('frame_shape', 'неизвестно')}",
+            f"Размер кадра для анализа: {diagnostics.get('working_shape', 'неизвестно')}",
+            f"Масштаб: {diagnostics.get('scale', 'неизвестно')}",
+            f"Ширина анализа: {diagnostics.get('processing_width', 'неизвестно')}",
+            f"Минимальная / максимальная площадь прямоугольника: {diagnostics.get('min_card_area_working_px', 'неизвестно')} / {diagnostics.get('max_card_area_working_px', 'неизвестно')}",
+            f"Геометрических кандидатов: {diagnostics.get('candidates_before_dedup', 0)}",
+            f"Кандидатов передано на распознавание: {diagnostics.get('candidates_after_dedup', 0)}",
+            f"Тип сцены: {diagnostics.get('scene_profile', 'неизвестно')}",
+            f"Границы зелёного игрового стола: {diagnostics.get('green_table_bounds_full_px', 'неизвестно')}",
+            f"Отброшено за пределами стола: {diagnostics.get('filtered_outside_table', 0)}",
+            f"Отброшено как не-карты: {diagnostics.get('filtered_non_card_surface', 0)}",
+            f"Распознано карт: {len(self.latest.detections)}",
+            "Результаты распознавания кандидатов:",
+            *[
+                f"рамка {item.get('bbox')}: "
+                f"{ { 'recognized': 'распознано', 'below_min_confidence': 'низкая уверенность', 'unknown_rank_or_suit': 'неизвестный ранг/масть', 'not_white_card_surface': 'не игровая карта', 'outside_detected_green_table': 'за границами стола', 'duplicate_full_card': 'уже найдено целиком', 'replaced_weaker_full_card': 'уверенность улучшена по индексу', 'replaced_mismatched_full_card': 'исправлено по индексу' }.get(item.get('recognition_status', item.get('status', '?')), 'кандидат') } "
+                f"{item.get('recognized_rank', '?')}{item.get('recognized_suit', '?')} "
+                f"уверенность={item.get('confidence', 'нет данных')}; белая_поверхность={item.get('white_surface_ratio', 'нет данных')}"
+                for item in candidates if item.get('status') == 'selected_for_recognition'
+            ],
+            "",
+            "Статистика контуров по маскам:",
+            *(mask_lines or ["Статистика масок отсутствует."]),
+            "",
+            "Поиск перекрытых карт в руке:",
+            f"Компонентов: {diagnostics.get('fan_index', {}).get('components', 0)}; "
+            f"пар: {diagnostics.get('fan_index', {}).get('pair_candidates', 0)}; "
+            f"добавлено карт: {diagnostics.get('fan_index', {}).get('accepted', 0)}; "
+            f"заменено слабых распознаваний: {diagnostics.get('fan_index', {}).get('replaced_weaker_or_mismatched', 0)}; "
+            f"повторов пропущено: {diagnostics.get('fan_index', {}).get('duplicates_suppressed', 0)}.",
+            "",
+            "Подсказка: если контуров нет, смотри screen.png и mask_*.png; "
+            "если кандидаты есть, но карт нет — смотри candidate_*.png и diagnostics.json.",
+        ]
+        (session_directory / "report.txt").write_text("\n".join(report_text), encoding="utf-8")
+
+        logger.info(
+            "Диагностический пакет F9 сохранён: %s (кандидатов=%s, отобрано=%s, распознано=%s)",
+            session_directory,
+            diagnostics.get("candidates_before_dedup", 0),
+            diagnostics.get("candidates_after_dedup", 0),
+            len(self.latest.detections),
+        )
+        print(f"Диагностический пакет F9 сохранён: {session_directory.resolve()}")
+        print("Пришли всю папку diagnostics_..., особенно diagnostics.json, screen.png и mask_*.png.")
+
+    def close(self) -> None:
+        if not self.stop_event.is_set():
+            self.stop_event.set()
+        try:
+            self.root.destroy()
+        except tk.TclError:
+            pass
+
+    def run(self) -> None:
+        print("Отслеживание экрана запущено.")
+        print("F8 — пауза/продолжить | F9 — сохранить диагностику | F10 — подписи вкл./выкл. | F12 — выход")
+        try:
+            self.root.mainloop()
+        finally:
+            self.stop_event.set()
+            try:
+                if self.root.winfo_exists():
+                    self.root.destroy()
+            except tk.TclError:
+                pass
+            if self.worker.is_alive():
+                self.worker.join(timeout=2.0)
+        print("Отслеживание экрана остановлено.")
