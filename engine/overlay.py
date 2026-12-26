@@ -252,12 +252,17 @@ class OverlayApp:
         trump = (self.latest.diagnostics or {}).get("trump", {})
         if trump.get("detected") and trump.get("suit"):
             suit_name = self.language.suits.get(trump["suit"], trump["suit"]).upper()
+            rank = trump.get("rank")
+            if rank:
+                trump_name = self.language.card_name(rank, trump["suit"]).upper()
+            else:
+                trump_name = f"МАСТЬ: {suit_name}"
             symbol_box = trump.get("symbol_bbox") or [8, 8, 28, 28]
             tx1, ty1, tx2, ty2 = [int(value) for value in symbol_box]
             text_id = self.canvas.create_text(
                 max(4, tx1),
                 max(18, ty1 - 9),
-                text=f"КОЗЫРЬ: {suit_name}",
+                text=f"КОЗЫРЬ: {trump_name}",
                 anchor="sw",
                 fill="#ffffff",
                 font=("Segoe UI", 10, "bold"),

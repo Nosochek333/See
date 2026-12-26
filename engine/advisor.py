@@ -732,7 +732,14 @@ class DurakAdvisorPanel:
         self.table_var.set("  ".join(str(item.card) for item in obs.table) or "—")
         trump_text = "—"
         if obs.trump_suit:
-            trump_text = f"{obs.trump_rank or self.trump_rank_var.get() or '?'}{obs.trump_suit}"
+            rank = obs.trump_rank or self.trump_rank_var.get()
+            if rank and rank != "?":
+                try:
+                    trump_text = full_card_name(Card(rank, obs.trump_suit)).upper()
+                except (KeyError, ValueError):
+                    trump_text = f"{rank}{obs.trump_suit}"
+            else:
+                trump_text = f"МАСТЬ: {obs.trump_suit}"
             if obs.trump_confidence:
                 trump_text += f"  ({obs.trump_confidence * 100:.0f}%)"
         self.trump_var.set(trump_text)

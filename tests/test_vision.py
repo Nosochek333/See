@@ -72,6 +72,19 @@ class VisionTests(unittest.TestCase):
         print("TRUMP_RANK_CALIBRATION", crops[:12])
         self.assertTrue(crops)
 
+    def test_detects_rank_and_suit_of_sideways_trump_on_screen_3(self):
+        image_path = Path(__file__).resolve().parents[1] / "screen" / "3.jpg"
+        frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+        self.assertIsNotNone(frame)
+        detector = ScreenCardDetector(CardRecognizer(self.bank), VisionConfig())
+        trump, debug = detector._detect_trump_suit(frame)
+        print("SCREEN_3_TRUMP_CARD", trump)
+        self.assertTrue(trump["detected"], msg=f"trump={trump}")
+        self.assertEqual(trump["suit"], "C", msg=f"trump={trump}")
+        self.assertEqual(trump["rank"], "K", msg=f"trump={trump}")
+        self.assertGreaterEqual(trump["rank_confidence"], 0.66)
+        self.assertIn("trump_rank_crop", debug)
+
     def test_detects_trump_suit_from_exposed_card_next_to_deck(self):
         image_path = Path(__file__).resolve().parents[1] / "screen" / "photo_2026-12-26_19-49-24.jpg"
         frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
