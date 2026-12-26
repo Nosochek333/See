@@ -175,7 +175,9 @@ class ScreenCardDetector:
         if crop is None or crop.size == 0 or abs(angle_degrees) < 0.01:
             return crop
         height, width = crop.shape[:2]
-        padding = max(5, int(round(max(height, width) * 0.24)))
+        # A fan card can be rotated by more than 30 degrees. Keep generous
+        # margins so the corners of thin rank/suit glyphs are not clipped.
+        padding = max(7, int(round(max(height, width) * 0.42)))
         padded = cv2.copyMakeBorder(
             crop, padding, padding, padding, padding,
             cv2.BORDER_CONSTANT, value=(255, 255, 255),
@@ -318,152 +320,243 @@ class ScreenCardDetector:
                     "color": color_name,
                     "bbox": (x, y, x + glyph_w, y + glyph_h),
                     "center": (cx, cy),
+                    "area": area,
                     "crop": crop,
                 })
 
-        # A geometric pair always has its rank on the left and suit on the right.
-        # Record the roles first so most glyphs are classified only once.
+        # Merge tiny horizontal fragments such as the "1" and "0" in a
+        # two-character rank. The very small gap limit avoids joining a rank
+        # with the separate suit printed beside it.
+        raw_components.sort(
+            key=lambda item: (item["color"], item["bbox"][0], item["bbox"][1])
+        )
+        grouped_components: list[dict[str, Any]] = []
+        for component in raw_components:
+            if grouped_components:
+                previous = grouped_components[-1]
+                ax1, ay1, ax2, ay2 = previous["bbox"]
+                bx1, by1, bx2, by2 = component["bbox"]
+                gap = bx1 - ax2
+                overlap_y = max(0, min(ay2, by2) - max(ay1, by1))
+                min_height = max(1, min(ay2 - ay1, by2 - by1))
+                union_box = (
+                    min(ax1, bx1), min(ay1, by1),
+                    max(ax2, bx2), max(ay2, by2),
+                )
+                union_width = union_box[2] - union_box[0]
+                union_height = union_box[3] - union_box[1]
+                can_join = (
+                    previous["color"] == component["color"]
+                    and -2 <= gap <= 4
+                    and overlap_y / min_height >= 0.55
+                    and abs(previous["center"][1] - component["center"][1]) <= 7.0
+                    and union_width <= 52
+                    and union_height <= 66
+                    and previous["area"] + component["area"] <= 1450
+                )
+                if can_join:
+                    x1, y1, x2, y2 = union_box
+                    grouped_components[-1] = {
+                        "color": previous["color"],
+                        "bbox": union_box,
+                        "center": ((x1 + x2) / 2.0, (y1 + y2) / 2.0),
+                        "area": previous["area"] + component["area"],
+                        "crop": frame[y1:y2, x1:x2],
+                        "merged_fragments": previous.get("merged_fragments", 1) + 1,
+                    }
+                    continue
+            grouped_components.append(component)
+        raw_components = grouped_components
+
+        # Pair discovery is performed before OCR. The vector between a rank
+        # and its suit follows the card's local top edge, so its slope gives
+        # the card angle even when the card border is mostly hidden.
+        geometric_by_rank: dict[int, list[dict[str, Any]]] = {}
         rank_candidate_indices: set[int] = set()
         suit_candidate_indices: set[int] = set()
-        for first_index, first in enumerate(raw_components):
-            fx, fy = first["center"]
-            for second_index, second in enumerate(raw_components):
-                if first_index == second_index or first["color"] != second["color"]:
+        for rank_index, rank_component in enumerate(raw_components):
+            rx, ry = rank_component["center"]
+            rx1, _ry1, rx2, _ry2 = rank_component["bbox"]
+            for suit_index, suit_component in enumerate(raw_components):
+                if rank_index == suit_index or rank_component["color"] != suit_component["color"]:
                     continue
-                sx, sy = second["center"]
-                dx, dy = sx - fx, abs(sy - fy)
-                if 25.0 <= dx <= 88.0 and dy <= 30.0:
-                    rank_candidate_indices.add(first_index)
-                    suit_candidate_indices.add(second_index)
+                sx, sy = suit_component["center"]
+                dx, dy = sx - rx, sy - ry
+                if not (22.0 <= dx <= 112.0):
+                    continue
+                distance = float(np.hypot(dx, dy))
+                angle_degrees = float(np.degrees(np.arctan2(dy, dx)))
+                if not (28.0 <= distance <= 126.0 and abs(angle_degrees) <= 40.0):
+                    continue
+
+                sx1, _sy1, _sx2, _sy2 = suit_component["bbox"]
+                horizontal_gap = sx1 - rx2
+                if not (-24.0 <= horizontal_gap <= 48.0):
+                    continue
+
+                # Prefer the usual printed index spacing and a modest tilt,
+                # but retain a broad angle range for the outer cards in a fan.
+                geometry_penalty = (
+                    abs(distance - 58.0) * 0.00085
+                    + abs(angle_degrees) * 0.00075
+                    + abs(horizontal_gap - 8.0) * 0.00012
+                )
+                geometric_by_rank.setdefault(rank_index, []).append({
+                    "rank_index": rank_index,
+                    "suit_index": suit_index,
+                    "distance": distance,
+                    "angle_degrees": angle_degrees,
+                    "dx": float(dx),
+                    "dy": float(dy),
+                    "horizontal_gap": float(horizontal_gap),
+                    "geometry_penalty": float(geometry_penalty),
+                })
+                rank_candidate_indices.add(rank_index)
+                suit_candidate_indices.add(suit_index)
+
+        # Limit ambiguous neighbours per left-hand symbol. This keeps OCR work
+        # bounded while retaining alternate geometric hypotheses for occlusion.
+        geometric_pairs: list[dict[str, Any]] = []
+        for candidates_for_rank in geometric_by_rank.values():
+            candidates_for_rank.sort(key=lambda item: item["geometry_penalty"])
+            geometric_pairs.extend(candidates_for_rank[:3])
+        geometric_pairs.sort(key=lambda item: item["geometry_penalty"])
+        geometric_pairs = geometric_pairs[:48]
 
         pairable_indices = rank_candidate_indices | suit_candidate_indices
-        raw_components = [
-            {
-                **item,
-                "role": (
-                    "both" if index in rank_candidate_indices and index in suit_candidate_indices
-                    else "rank" if index in rank_candidate_indices
-                    else "suit"
-                ),
-            }
-            for index, item in enumerate(raw_components)
-            if index in pairable_indices
-        ]
+        components: list[dict[str, Any]] = []
+        for component_index, raw in enumerate(raw_components):
+            if component_index not in pairable_indices:
+                continue
+            component = {**raw, "id": component_index + 1}
+            components.append(component)
+            x1, y1, x2, y2 = component["bbox"]
+            color = (0, 0, 255) if component["color"] == "red" else (255, 180, 0)
+            cv2.rectangle(component_overlay, (x1, y1), (x2, y2), color, 1)
+            cv2.putText(
+                component_overlay, str(component["id"]),
+                (x1, max(14, y1 - 3)),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.32, color, 1, cv2.LINE_AA,
+            )
 
         classification_started = time.perf_counter()
         templates = self.recognizer.templates
-        roles = [item["role"] for item in raw_components]
-        allowed_suits = [
-            {"H", "D"} if item["color"] == "red" else {"S", "C"}
-            for item in raw_components
-        ]
-        base_features = templates.extract_features(
-            [item["crop"] for item in raw_components], executor=executor
-        )
-        classified_results = templates.classify_features(
-            base_features, roles, allowed_suits
-        )
+        pair_inputs: list[np.ndarray] = []
+        pair_roles: list[str] = []
+        pair_allowed_suits: list[set[str] | None] = []
+        for pair in geometric_pairs:
+            rank_component = raw_components[pair["rank_index"]]
+            suit_component = raw_components[pair["suit_index"]]
+            # Rotate each crop by the measured card angle, not a fixed set of
+            # guesses. OpenCV's positive angle straightens a line descending
+            # from left to right in screen coordinates.
+            deskew = pair["angle_degrees"]
+            pair_inputs.append(self._rotate_glyph(rank_component["crop"], deskew))
+            pair_roles.append("rank")
+            pair_allowed_suits.append(None)
 
-        # Only ambiguous role-specific predictions get the two existing angle
-        # retries. All retries are evaluated as one batch rather than as many
-        # tiny per-glyph matrix operations.
-        rotation_jobs: list[tuple[int, float]] = []
-        for index, (rank_result, suit_result) in enumerate(classified_results):
-            role = roles[index]
-            confidence = (
-                min(rank_result[1], suit_result[1]) if role == "both"
-                else rank_result[1] if role == "rank"
-                else suit_result[1]
+            pair_inputs.append(self._rotate_glyph(suit_component["crop"], deskew))
+            pair_roles.append("suit")
+            pair_allowed_suits.append(
+                {"H", "D"} if suit_component["color"] == "red" else {"S", "C"}
             )
-            if confidence < 0.76:
-                rotation_jobs.extend(((index, -18.0), (index, 18.0)))
+
+        pair_features = templates.extract_features(pair_inputs, executor=executor)
+        pair_classifications = templates.classify_features(
+            pair_features, pair_roles, pair_allowed_suits
+        )
+        pair_predictions: list[dict[str, Any]] = []
+        for pair_index, pair in enumerate(geometric_pairs):
+            pair_predictions.append({
+                **pair,
+                "rank_result": pair_classifications[pair_index * 2][0],
+                "suit_result": pair_classifications[pair_index * 2 + 1][1],
+            })
+
+        # The angle from the pair is a first estimate. For low-confidence
+        # glyphs, refine it in a narrow +/-8 degree neighbourhood. Only the
+        # uncertain role is re-evaluated, and all retries are batched.
+        rotation_jobs: list[tuple[int, str, float]] = []
+        for pair_index, pair in enumerate(pair_predictions):
+            if pair["rank_result"][1] < 0.78:
+                rotation_jobs.extend(
+                    (pair_index, "rank", pair["angle_degrees"] + offset)
+                    for offset in (-8.0, 8.0)
+                )
+            if pair["suit_result"][1] < 0.78:
+                rotation_jobs.extend(
+                    (pair_index, "suit", pair["angle_degrees"] + offset)
+                    for offset in (-8.0, 8.0)
+                )
 
         if rotation_jobs:
-            rotated_crops = [
-                self._rotate_glyph(raw_components[index]["crop"], angle)
-                for index, angle in rotation_jobs
-            ]
-            rotated_features = templates.extract_features(
-                rotated_crops, executor=executor
+            retry_crops: list[np.ndarray] = []
+            retry_roles: list[str] = []
+            retry_allowed: list[set[str] | None] = []
+            for pair_index, role, adjusted_angle in rotation_jobs:
+                pair = pair_predictions[pair_index]
+                component_index = (
+                    pair["rank_index"] if role == "rank" else pair["suit_index"]
+                )
+                component = raw_components[component_index]
+                retry_crops.append(
+                    self._rotate_glyph(component["crop"], adjusted_angle)
+                )
+                retry_roles.append(role)
+                retry_allowed.append(
+                    {"H", "D"} if role == "suit" and component["color"] == "red"
+                    else {"S", "C"} if role == "suit"
+                    else None
+                )
+            retry_features = templates.extract_features(
+                retry_crops, executor=executor
             )
-            rotated_roles = [roles[index] for index, _angle in rotation_jobs]
-            rotated_allowed = [allowed_suits[index] for index, _angle in rotation_jobs]
-            rotated_results = templates.classify_features(
-                rotated_features, rotated_roles, rotated_allowed
+            retry_results = templates.classify_features(
+                retry_features, retry_roles, retry_allowed
             )
-            for (index, _angle), (rotated_rank, rotated_suit) in zip(
-                rotation_jobs, rotated_results
-            ):
-                current_rank, current_suit = classified_results[index]
-                role = roles[index]
-                if role in {"rank", "both"} and rotated_rank[1] > current_rank[1]:
-                    current_rank = rotated_rank
-                if role in {"suit", "both"} and rotated_suit[1] > current_suit[1]:
-                    current_suit = rotated_suit
-                classified_results[index] = (current_rank, current_suit)
+            for (pair_index, role, _angle), result in zip(rotation_jobs, retry_results):
+                pair = pair_predictions[pair_index]
+                current = pair["rank_result"] if role == "rank" else pair["suit_result"]
+                candidate = result[0] if role == "rank" else result[1]
+                if candidate[1] > current[1]:
+                    if role == "rank":
+                        pair["rank_result"] = candidate
+                    else:
+                        pair["suit_result"] = candidate
 
         classification_ms = (time.perf_counter() - classification_started) * 1000.0
-        classified_components = [
-            {
-                **raw,
-                "rank": pair[0][0],
-                "rank_confidence": pair[0][1],
-                "suit": pair[1][0],
-                "suit_confidence": pair[1][1],
-            }
-            for raw, pair in zip(raw_components, classified_results)
-        ]
 
-        role_counts = Counter(roles)
-        components: list[dict[str, Any]] = [];
-        for component_counter, comp in enumerate(classified_components, start=1):
-            comp["id"] = component_counter
-            components.append(comp)
-            x1, y1, x2, y2 = comp["bbox"]
-            color = (0, 0, 255) if comp["color"] == "red" else (255, 180, 0)
-            cv2.rectangle(component_overlay, (x1, y1), (x2, y2), color, 1)
-            cv2.putText(
-                component_overlay,
-                f"{component_counter}:{comp['rank']}/{comp['suit']}",
-                (x1, max(14, y1 - 3)),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.32,
-                color,
-                1,
-                cv2.LINE_AA,
-            )
-
-        # Pair a rank with a suit to its right. The visible game deck prints both
-        # in the card's upper index band; the line may slope with the fan angle.
         pair_options: list[dict[str, Any]] = []
-        for rank_comp in components:
-            if rank_comp["rank_confidence"] < 0.68:
+        for pair in pair_predictions:
+            rank_comp = raw_components[pair["rank_index"]]
+            suit_comp = raw_components[pair["suit_index"]]
+            rank, rank_conf = pair["rank_result"]
+            suit, suit_conf = pair["suit_result"]
+            if rank_conf < 0.68 or suit_conf < 0.56:
                 continue
-            rx, ry = rank_comp["center"]
-            for suit_comp in components:
-                if suit_comp["id"] == rank_comp["id"] or suit_comp["color"] != rank_comp["color"]:
-                    continue
-                if suit_comp["suit_confidence"] < 0.56:
-                    continue
-                sx, sy = suit_comp["center"]
-                dx, dy = sx - rx, abs(sy - ry)
-                if not (25.0 <= dx <= 88.0 and dy <= 30.0):
-                    continue
-                score = (
-                    0.58 * rank_comp["rank_confidence"]
-                    + 0.42 * suit_comp["suit_confidence"]
-                    - dy * 0.0012
-                    - abs(dx - 64.0) * 0.00045
-                )
-                if score < 0.68:
-                    continue
-                pair_options.append({
-                    "rank_comp": rank_comp,
-                    "suit_comp": suit_comp,
-                    "score": float(score),
-                    "dx": float(dx),
-                    "dy": float(dy),
-                })
+            score = (
+                0.58 * rank_conf
+                + 0.42 * suit_conf
+                - abs(pair["angle_degrees"]) * 0.0012
+                - abs(pair["distance"] - 58.0) * 0.00045
+            )
+            if score < 0.68:
+                continue
+            pair_options.append({
+                "rank_comp": {**rank_comp, "id": pair["rank_index"] + 1},
+                "suit_comp": {**suit_comp, "id": pair["suit_index"] + 1},
+                "rank": rank,
+                "suit": suit,
+                "rank_confidence": float(rank_conf),
+                "suit_confidence": float(suit_conf),
+                "score": float(score),
+                "dx": pair["dx"],
+                "dy": pair["dy"],
+                "distance": pair["distance"],
+                "angle_degrees": pair["angle_degrees"],
+                "deskew_angle_degrees": pair["angle_degrees"],
+                "horizontal_gap": pair["horizontal_gap"],
+            })
 
         pair_options.sort(key=lambda item: item["score"], reverse=True)
         used_components: set[int] = set()
@@ -477,10 +570,10 @@ class ScreenCardDetector:
                 rejected_pairs += 1
                 continue
 
-            rank = rank_comp["rank"]
-            suit = suit_comp["suit"]
-            rank_conf = float(rank_comp["rank_confidence"])
-            suit_conf = float(suit_comp["suit_confidence"])
+            rank = option["rank"]
+            suit = option["suit"]
+            rank_conf = float(option["rank_confidence"])
+            suit_conf = float(option["suit_confidence"])
             confidence = float(np.sqrt(max(0.0, rank_conf * suit_conf)))
             if rank == "?" or suit == "?" or confidence < max(0.58, self.config.min_confidence - 0.08):
                 rejected_pairs += 1
@@ -506,11 +599,7 @@ class ScreenCardDetector:
                 start + np.array([vx, vy]) * half_height,
             ], dtype=np.float32)
             bbox = self._quad_bbox(quad_array)
-            cx, cy = (bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0
 
-            # Keep the fan result even when a whole-card candidate exists. The
-            # caller compares confidence and merges the better label with the
-            # whole-card geometry, avoiding both duplicates and weak labels.
             pair_reports.append({
                 "rank": rank, "suit": suit,
                 "confidence": round(confidence, 4),
@@ -518,7 +607,10 @@ class ScreenCardDetector:
                 "suit_confidence": round(suit_conf, 4),
                 "rank_bbox": list(rank_box), "suit_bbox": list(suit_box),
                 "bbox": [int(v) for v in bbox],
-                "angle_degrees": round(float(np.degrees(np.arctan2(dy, dx))), 2),
+                "angle_degrees": round(float(option["angle_degrees"]), 2),
+                "deskew_angle_degrees": round(float(option["deskew_angle_degrees"]), 2),
+                "index_distance": round(float(option["distance"]), 2),
+                "horizontal_gap": round(float(option["horizontal_gap"]), 2),
                 "status": "recognized",
                 "pair_score": round(float(option["score"]), 4),
             })
@@ -552,9 +644,11 @@ class ScreenCardDetector:
             "enabled": True,
             "search_region": [left, top, right, bottom],
             "components": len(components),
-            "rank_role_components": role_counts.get("rank", 0) + role_counts.get("both", 0),
-            "suit_role_components": role_counts.get("suit", 0) + role_counts.get("both", 0),
-            "dual_role_components": role_counts.get("both", 0),
+            "rank_role_components": len(rank_candidate_indices),
+            "suit_role_components": len(suit_candidate_indices),
+            "dual_role_components": len(rank_candidate_indices & suit_candidate_indices),
+            "geometric_hypotheses": len(geometric_pairs),
+            "deskewed_pairs": len(pair_predictions),
             "rotation_retries": len(rotation_jobs),
             "classification_ms": round(classification_ms, 2),
             "pair_candidates": len(pair_options),
