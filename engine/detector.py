@@ -539,12 +539,18 @@ class ScreenCardDetector:
         hsv = cv2.cvtColor(roi_frame, cv2.COLOR_BGR2HSV)
         hue, saturation, value = cv2.split(hsv)
 
-        # White paper is the support surface; the small dilation allows ink pixels
-        # right at a card edge while excluding red/black page elements elsewhere.
-        paper = ((value >= 172) & (saturation <= 128)).astype(np.uint8) * 255
+        # Keep the undilated paper mask for checking whether a glyph pair sits
+        # on a real card edge. The dilated mask is still used to recover ink.
+        paper_raw = ((value >= 172) & (saturation <= 128)).astype(np.uint8) * 255
         paper = cv2.dilate(
-            paper, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)), iterations=1
+            paper_raw.copy(),
+            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)),
+            iterations=1,
         )
+        green_raw = (
+            (hue >= 42) & (hue <= 90)
+            & (saturation >= 70) & (value >= 45) & (value <= 190)
+        ).astype(np.uint8) * 255
         red_raw = (((hue <= 12) | (hue >= 168)) & (saturation >= 65) & (value >= 55)).astype(np.uint8) * 255
         black_raw = ((value <= 142) & (saturation <= 138)).astype(np.uint8) * 255
 
@@ -555,6 +561,8 @@ class ScreenCardDetector:
         }
         debug_masks: dict[str, np.ndarray] = {
             "fan_paper": paper,
+            "fan_paper_raw": paper_raw,
+            "fan_green_table": green_raw,
             "fan_red_ink": color_masks["red"],
             "fan_black_ink": color_masks["black"],
         }
@@ -640,6 +648,49 @@ class ScreenCardDetector:
         geometric_by_rank: dict[int, list[dict[str, Any]]] = {}
         rank_candidate_indices: set[int] = set()
         suit_candidate_indices: set[int] = set()
+        edge_pairs_tested = 0
+        edge_pairs_rejected = 0
+
+        def patch_ratio(mask: np.ndarray, point: tuple[float, float], radius: int = 4) -> float:
+            px = int(round(point[0] - left))
+            py = int(round(point[1] - top))
+            x_start, x_end = max(0, px - radius), min(roi_w, px + radius + 1)
+            y_start, y_end = max(0, py - radius), min(roi_h, py + radius + 1)
+            patch = mask[y_start:y_end, x_start:x_end]
+            return float(np.mean(patch > 0)) if patch.size else 0.0
+
+        def has_exposed_index_edge(
+            rank_component: dict[str, Any],
+            suit_component: dict[str, Any],
+            dx_value: float,
+            dy_value: float,
+            distance_value: float,
+        ) -> bool:
+            # At least one of the two printed glyphs must have green felt just
+            # outside the card edge and white card paper just inside it.
+            # Symbols in portrait artwork or large pips sit inside the card and
+            # therefore fail this check even when their shapes resemble a rank.
+            down_x = -dy_value / max(1.0, distance_value)
+            down_y = dx_value / max(1.0, distance_value)
+            rank_height = rank_component["bbox"][3] - rank_component["bbox"][1]
+            suit_height = suit_component["bbox"][3] - suit_component["bbox"][1]
+            glyph_half = max(rank_height, suit_height) * 0.5
+            offset = glyph_half + max(5.0, 5.0 * scale_for_frame)
+            for component in (rank_component, suit_component):
+                cx, cy = component["center"]
+                outside = (cx - down_x * offset, cy - down_y * offset)
+                inside = (
+                    cx + down_x * (offset + 7.0 * scale_for_frame),
+                    cy + down_y * (offset + 7.0 * scale_for_frame),
+                )
+                if (
+                    patch_ratio(green_raw, outside, radius=max(3, int(3 * scale_for_frame))) >= 0.18
+                    and patch_ratio(paper_raw, inside, radius=max(3, int(3 * scale_for_frame))) >= 0.18
+                ):
+                    return True
+            return False
+
+        scale_for_frame = max(1.0, min(width / 1280.0, height / 720.0))
         for rank_index, rank_component in enumerate(raw_components):
             rx, ry = rank_component["center"]
             rx1, _ry1, rx2, _ry2 = rank_component["bbox"]
@@ -668,6 +719,13 @@ class ScreenCardDetector:
                 sx1, _sy1, _sx2, _sy2 = suit_component["bbox"]
                 horizontal_gap = sx1 - rx2
                 if not (-28.0 <= horizontal_gap <= 56.0):
+                    continue
+
+                edge_pairs_tested += 1
+                if not has_exposed_index_edge(
+                    rank_component, suit_component, dx, dy, distance
+                ):
+                    edge_pairs_rejected += 1
                     continue
 
                 # Prefer the usual printed index spacing and a modest tilt,
@@ -978,6 +1036,8 @@ class ScreenCardDetector:
         fan_diag = {
             "enabled": True,
             "search_region": [left, top, right, bottom],
+            "index_edge_pairs_tested": edge_pairs_tested,
+            "index_edge_pairs_rejected": edge_pairs_rejected,
             "search_region_pixels": int((right - left) * (bottom - top)),
             "components": len(components),
             "rank_role_components": len(rank_candidate_indices),
