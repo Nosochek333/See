@@ -163,7 +163,7 @@ class ScreenshotCalibrationTests(unittest.TestCase):
         cls.bank = GlyphTemplateBank()
 
     def test_calibrates_opponent_counter_glyph_components(self):
-        image_path = Path(__file__).resolve().parents[1] / "screen" / "3.jpg"
+        image_path = Path(__file__).resolve().parents[1] / "screenshots" / "3.jpg"
         frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
         self.assertIsNotNone(frame)
         height, width = frame.shape[:2]
@@ -198,7 +198,7 @@ class ScreenshotCalibrationTests(unittest.TestCase):
             print("SCREEN_3_COUNTER_WHOLE", angle, rank, round(float(confidence), 3))
 
     def test_reads_opponent_count_from_uploaded_screen_3(self):
-        image_path = Path(__file__).resolve().parents[1] / "screen" / "3.jpg"
+        image_path = Path(__file__).resolve().parents[1] / "screenshots" / "3.jpg"
         frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
         self.assertIsNotNone(frame)
         count, confidence = detect_opponent_card_count(frame, self.bank)
