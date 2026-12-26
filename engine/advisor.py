@@ -208,6 +208,7 @@ class DurakAdvisorController:
         self.status = "Ожидаю распознавания игрового стола."
         self.last_recommendations = []
         self._last_processed_sequence = -1
+        self._manual_deck_count = False
         self._last_hand: set[Card] = set()
         self._last_table: set[Card] = set()
 
@@ -267,6 +268,7 @@ class DurakAdvisorController:
             raise ValueError("Неизвестный атакующий игрок.")
 
         visible_table = set(table)
+        self._manual_deck_count = deck_count is not None
         inferred_deck_count = max(
             0, deck_size - len(hand) - opponent_count - len(visible_table)
         )
@@ -393,11 +395,12 @@ class DurakAdvisorController:
             self.status = "Стол исчез. Подтвердите «Бито» или «Взял стол» в панели."
         self._last_hand = observed_hand
         self._last_table = observed_table
-        state.deck_count = max(
-            0,
-            state.deck_size - len(state.your_hand) - state.opponent_count
-            - len(state.table_cards) - len(state.discard),
-        )
+        if not self._manual_deck_count:
+            state.deck_count = max(
+                0,
+                state.deck_size - len(state.your_hand) - state.opponent_count
+                - len(state.table_cards) - len(state.discard),
+            )
         self.recalculate()
 
     def _apply_visible_action(self, actor: str, action: str, card: Card) -> None:
@@ -458,6 +461,7 @@ class DurakAdvisorController:
     def reset(self) -> None:
         self.state = None
         self._cached_position_key = None
+        self._manual_deck_count = False
         self._last_hand.clear()
         self._last_table.clear()
         self.status = "Позиция сброшена. Наблюдение продолжается."
@@ -718,6 +722,8 @@ class DurakAdvisorPanel:
             if obs.trump_confidence:
                 trump_text += f"  ({obs.trump_confidence * 100:.0f}%)"
         self.trump_var.set(trump_text)
+        if obs.trump_rank and self.trump_rank_var.get() == "?":
+            self.trump_rank_var.set(obs.trump_rank)
         self.opponent_var.set(
             str(obs.opponent_count)
             if obs.opponent_count is not None
