@@ -622,7 +622,7 @@ class ScreenCardDetector:
                 # cards still exercise the full angle range.
                 if native_widescreen:
                     valid_component = (
-                        22 <= area <= 520 and 5 <= glyph_w <= 44 and 7 <= glyph_h <= 44
+                        22 <= area <= 680 and 5 <= glyph_w <= 48 and 7 <= glyph_h <= 56
                     )
                 else:
                     valid_component = (
@@ -792,7 +792,7 @@ class ScreenCardDetector:
                         )
                         vertical_gap = float(suit_box[1] - rank_box[3])
                         if (
-                            26.0 <= distance <= 84.0
+                            20.0 <= distance <= 84.0
                             and abs(vertical_angle) <= 42.0
                         ):
                             layouts.append({
@@ -1123,7 +1123,7 @@ class ScreenCardDetector:
                     rank_box[2] - rank_box[0], suit_box[2] - suit_box[0]
                 ) * 0.72 + 5.0
                 index_start = np.array(
-                    [rx - ux_pair * along_start, ry - uy_pair * along_start],
+                    [rx + ux_pair * along_start, ry + uy_pair * along_start],
                     dtype=np.float32,
                 )
                 index_end = np.array(
