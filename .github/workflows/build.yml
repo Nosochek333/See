@@ -42,6 +42,8 @@ jobs:
           mkdir -p package/Card_Screen_Vision_v0.2.0
           cp main.py VERSION README.md README.txt config.ini requirements.txt start.bat package/Card_Screen_Vision_v0.2.0/
           cp -r engine tests package/Card_Screen_Vision_v0.2.0/
+          find package/Card_Screen_Vision_v0.2.0 -type d -name __pycache__ -prune -exec rm -rf {} +
+          find package/Card_Screen_Vision_v0.2.0 -type f -name '*.py[co]' -delete
           cd package
           zip -qr "$GITHUB_WORKSPACE/Card_Screen_Vision_v0.2.0.zip" Card_Screen_Vision_v0.2.0
           cd "$GITHUB_WORKSPACE"
