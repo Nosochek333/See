@@ -45,6 +45,33 @@ class VisionTests(unittest.TestCase):
         self.assertAlmostEqual(width / height, 0.69, delta=0.01)
         self.assertGreater(abs(float(along[1] / max(1.0, along[0]))), 0.30)
 
+    def test_calibrates_rank_crop_for_rotated_exposed_trump_card(self):
+        image_path = Path(__file__).resolve().parents[1] / "screen" / "3.jpg"
+        frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+        self.assertIsNotNone(frame)
+        height, width = frame.shape[:2]
+        crops = []
+        for name, x1, x2, y1, y2 in (
+            ("tight", 27, 57, 330, 369),
+            ("wide", 24, 62, 328, 372),
+            ("face_upper", 29, 55, 332, 365),
+            ("face_mid", 29, 56, 338, 370),
+        ):
+            crop = frame[
+                int(y1 * height / 719):int(y2 * height / 719),
+                int(x1 * width / 1280):int(x2 * width / 1280),
+            ]
+            for angle in (0, 90, 180, 270):
+                view = np.rot90(crop, angle // 90).copy()
+                rank, confidence = self.bank.classify_rank(view)
+                crops.append({
+                    "crop": name, "angle": angle,
+                    "rank": rank, "confidence": round(float(confidence), 3),
+                })
+        crops.sort(key=lambda item: item["confidence"], reverse=True)
+        print("TRUMP_RANK_CALIBRATION", crops[:12])
+        self.assertTrue(crops)
+
     def test_detects_trump_suit_from_exposed_card_next_to_deck(self):
         image_path = Path(__file__).resolve().parents[1] / "screen" / "photo_2026-12-26_19-49-24.jpg"
         frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
