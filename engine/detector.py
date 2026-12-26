@@ -398,7 +398,7 @@ class ScreenCardDetector:
 
                 sx1, _sy1, _sx2, _sy2 = suit_component["bbox"]
                 horizontal_gap = sx1 - rx2
-                if not (-24.0 <= horizontal_gap <= 48.0):
+                if not (-32.0 <= horizontal_gap <= 72.0):
                     continue
 
                 # Prefer the usual printed index spacing and a modest tilt,
@@ -571,7 +571,9 @@ class ScreenCardDetector:
             suit_comp = raw_components[pair["suit_index"]]
             rank, rank_conf = pair["rank_result"]
             suit, suit_conf = pair["suit_result"]
-            if rank_conf < 0.68 or suit_conf < 0.56:
+            # Let the joint pair score decide borderline fragments: a clear
+            # suit can compensate for a slightly occluded rank and vice versa.
+            if rank_conf < 0.55 or suit_conf < 0.50:
                 continue
             score = (
                 0.58 * rank_conf
