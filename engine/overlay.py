@@ -140,7 +140,7 @@ class OverlayApp:
             self.root.destroy()
             raise
         self.root.deiconify()
-        self.root.after(100, self._poll)
+        self.root.after(16, self._poll)
 
     def _key_pressed(self, virtual_key: int) -> bool:
         if os.name != "nt":
@@ -177,7 +177,7 @@ class OverlayApp:
             return
 
         self._draw()
-        self.root.after(100, self._poll)
+        self.root.after(16, self._poll)
 
     def _draw(self) -> None:
         self.canvas.delete("all")
@@ -339,7 +339,10 @@ class OverlayApp:
         report = {
             "timestamp": datetime.now().astimezone().isoformat(),
             "capture_origin": {"x": self.latest.origin_x, "y": self.latest.origin_y},
-            "capture_fps_estimate": round(float(self.latest.fps), 3),
+            "capture_fps_estimate": round(float(self.latest.capture_fps or self.latest.fps), 3),
+            "recognition_fps_estimate": round(float(self.latest.fps), 3),
+            "processing_ms": round(float(self.latest.processing_ms), 2),
+            "frame_sequence": int(self.latest.frame_sequence),
             "detection_count": len(self.latest.detections),
             "detections": [
                 {

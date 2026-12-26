@@ -1,4 +1,5 @@
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
@@ -108,6 +109,26 @@ class VisionTests(unittest.TestCase):
                     self.assertEqual(result.rank, rank)
                     self.assertEqual(result.suit, suit)
                     self.assertGreaterEqual(result.confidence, 0.60)
+
+    def test_parallel_analysis_matches_serial_analysis(self):
+        frame = self._make_card_frame(rank="10", suit="♥", angle=-17)
+        detector = ScreenCardDetector(
+            CardRecognizer(self.bank),
+            VisionConfig(processing_width=900, min_card_area=1800, max_candidates=30),
+        )
+        serial, serial_diag, _ = detector.analyze(frame)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            parallel, parallel_diag, _ = detector.analyze(frame, executor=pool)
+
+        self.assertEqual(
+            [(item.rank, item.suit, item.bbox) for item in parallel],
+            [(item.rank, item.suit, item.bbox) for item in serial],
+        )
+        self.assertEqual(
+            parallel_diag["candidates_before_dedup"],
+            serial_diag["candidates_before_dedup"],
+        )
+        self.assertEqual(parallel_diag["detections"], serial_diag["detections"])
 
     def test_detects_six_overlapped_tilted_cards_from_visible_fan_indices(self):
         """The fan path must work when most of each card outline is covered."""
