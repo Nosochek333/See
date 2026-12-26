@@ -377,6 +377,9 @@ class ScreenCardDetector:
             "detected": False,
             "suit": None,
             "confidence": 0.0,
+            "rank": None,
+            "rank_confidence": 0.0,
+            "rank_candidate": None,
             "status": "deck_back_not_found",
             "deck_back_bbox": None,
             "symbol_bbox": None,
@@ -447,6 +450,15 @@ class ScreenCardDetector:
             return diag, {"trump_deck_search": blue}
 
         crop = frame[symbol_y1:symbol_y2, symbol_x1:symbol_x2]
+
+        # The exposed trump is a half-card turned on its side. Its rank is
+        # printed above the suit in the narrow white strip, so classify a
+        # separate taller crop and test all four orientations.
+        rank_x1 = max(0, x2 - int(round(deck_width * 0.17)))
+        rank_x2 = min(width, x2 + max(10, int(round(deck_width * 1.14))))
+        rank_y1 = max(0, y1 - int(round(deck_height * 0.03)))
+        rank_y2 = min(height, y1 + max(18, int(round(deck_height * 0.61))))
+        rank_crop = frame[rank_y1:rank_y2, rank_x1:rank_x2]
         crop_hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
         white_paper = (
             (crop_hsv[:, :, 2] >= 145)
@@ -467,6 +479,7 @@ class ScreenCardDetector:
         diag.update({
             "deck_back_bbox": list(deck_bbox),
             "symbol_bbox": [symbol_x1, symbol_y1, symbol_x2, symbol_y2],
+            "rank_symbol_bbox": [rank_x1, rank_y1, rank_x2, rank_y2],
             "white_surface_ratio": round(white_ratio, 4),
             "red_ink_ratio": round(red_ratio, 4),
             "black_ink_ratio": round(black_ratio, 4),
@@ -480,6 +493,7 @@ class ScreenCardDetector:
             return diag, {
                 "trump_deck_search": blue,
                 "trump_suit_crop": crop.copy(),
+                "trump_rank_crop": rank_crop.copy(),
             }
 
         if red_ratio > black_ratio * 1.15:
@@ -509,6 +523,34 @@ class ScreenCardDetector:
                 best_confidence = float(confidence)
                 best_angle = angle
 
+        rank_angle_scores: list[dict[str, Any]] = []
+        best_rank, best_rank_confidence, best_rank_angle = "?", 0.0, 0
+        if rank_crop.size:
+            for angle in (0, 90, 180, 270):
+                rotated_rank = np.rot90(rank_crop, angle // 90).copy()
+                rank_value, rank_confidence = self.recognizer.templates.classify_rank(
+                    rotated_rank
+                )
+                rank_angle_scores.append({
+                    "angle": angle,
+                    "rank": rank_value,
+                    "confidence": round(float(rank_confidence), 4),
+                })
+                if rank_confidence > best_rank_confidence:
+                    best_rank = rank_value
+                    best_rank_confidence = float(rank_confidence)
+                    best_rank_angle = angle
+
+        diag["rank_angle_scores"] = rank_angle_scores
+        diag["rank_candidate"] = best_rank if best_rank != "?" else None
+        diag["rank_confidence"] = round(best_rank_confidence, 4)
+        diag["rank_rotation_degrees"] = best_rank_angle
+        # The rank classifier is deliberately more conservative than suit:
+        # only surface a concrete rank when the rotated symbol is clear.
+        diag["rank"] = (
+            best_rank if best_rank != "?" and best_rank_confidence >= 0.66 else None
+        )
+
         diag["angle_scores"] = angle_scores
         diag["suit"] = best_suit if best_suit != "?" else None
         diag["confidence"] = round(best_confidence, 4)
@@ -521,6 +563,7 @@ class ScreenCardDetector:
         return diag, {
             "trump_deck_search": blue,
             "trump_suit_crop": crop.copy(),
+            "trump_rank_crop": rank_crop.copy(),
         }
 
     def _detect_fan_indices(
