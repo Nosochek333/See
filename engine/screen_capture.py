@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import sys
+import threading
 from dataclasses import dataclass
 
 import numpy as np
-from PIL import Image, ImageGrab
 
 
 @dataclass(frozen=True)
@@ -12,6 +12,14 @@ class ScreenFrame:
     bgr: np.ndarray
     origin_x: int
     origin_y: int
+
+
+_LOCAL = threading.local()
+_BACKEND_NAME = "не определён"
+
+
+def get_capture_backend_name() -> str:
+    return _BACKEND_NAME
 
 
 def virtual_screen_origin() -> tuple[int, int]:
@@ -31,7 +39,6 @@ def enable_dpi_awareness() -> None:
         return
     try:
         import ctypes
-        # PER_MONITOR_AWARE_V2. It must be set before creating any GUI windows.
         ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
         return
     except Exception:
@@ -49,8 +56,33 @@ def enable_dpi_awareness() -> None:
         pass
 
 
-def capture_screen() -> ScreenFrame:
-    """Capture the virtual desktop. Uses Pillow's native desktop capture backend."""
+def _capture_mss() -> ScreenFrame:
+    global _BACKEND_NAME
+    import mss
+
+    session = getattr(_LOCAL, "mss_session", None)
+    if session is None:
+        session = mss.mss()
+        _LOCAL.mss_session = session
+        _LOCAL.mss_monitor = dict(session.monitors[0])
+        _BACKEND_NAME = "MSS (быстрый захват рабочего стола)"
+
+    monitor = _LOCAL.mss_monitor
+    shot = session.grab(monitor)
+    bgra = np.frombuffer(shot.raw, dtype=np.uint8).reshape((shot.height, shot.width, 4))
+    # MSS returns BGRA; OpenCV consumes BGR. Keep one contiguous copy only.
+    bgr = np.ascontiguousarray(bgra[:, :, :3])
+    return ScreenFrame(
+        bgr=bgr,
+        origin_x=int(monitor["left"]),
+        origin_y=int(monitor["top"]),
+    )
+
+
+def _capture_pillow() -> ScreenFrame:
+    global _BACKEND_NAME
+    from PIL import Image, ImageGrab
+
     try:
         try:
             image: Image.Image = ImageGrab.grab(all_screens=True)
@@ -58,11 +90,33 @@ def capture_screen() -> ScreenFrame:
             image = ImageGrab.grab()
     except OSError as exc:
         raise RuntimeError(
-            "Screen capture failed. On Windows, allow desktop capture and make sure "
-            "the session is not locked."
+            "Не удалось получить изображение рабочего стола. "
+            "Разблокируй Windows и проверь разрешения захвата экрана."
         ) from exc
 
     rgb = np.asarray(image.convert("RGB"))
-    bgr = rgb[:, :, ::-1].copy()
+    bgr = np.ascontiguousarray(rgb[:, :, ::-1])
     origin_x, origin_y = virtual_screen_origin()
+    _BACKEND_NAME = "Pillow ImageGrab (резервный режим)"
     return ScreenFrame(bgr=bgr, origin_x=origin_x, origin_y=origin_y)
+
+
+def capture_screen() -> ScreenFrame:
+    """Capture the latest virtual desktop frame using persistent MSS, then Pillow fallback."""
+    try:
+        return _capture_mss()
+    except ImportError:
+        return _capture_pillow()
+    except Exception as exc:
+        # A broken MSS backend should not terminate the application. Try Pillow once.
+        try:
+            _LOCAL.mss_session = None
+        except Exception:
+            pass
+        try:
+            return _capture_pillow()
+        except Exception as fallback_exc:
+            raise RuntimeError(
+                f"Сбой MSS ({type(exc).__name__}: {exc}); "
+                f"резервный захват тоже не сработал ({fallback_exc})."
+            ) from fallback_exc
