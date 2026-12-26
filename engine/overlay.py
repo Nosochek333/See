@@ -109,6 +109,9 @@ class OverlayApp:
         worker: CaptureWorker,
         output_queue: queue.Queue,
         stop_event,
+        *,
+        advisor_enabled: bool = False,
+        templates=None,
     ) -> None:
         self.language = language
         self.config = config
@@ -156,6 +159,17 @@ class OverlayApp:
         self._last_error = ""
         self._geometry_set = False
         self.root.protocol("WM_DELETE_WINDOW", self.close)
+        self.advisor_panel = None
+        if advisor_enabled:
+            if templates is None:
+                self.root.destroy()
+                raise RuntimeError("Для панели Durak AI не переданы шаблоны распознавания.")
+            try:
+                from .advisor import DurakAdvisorPanel
+                self.advisor_panel = DurakAdvisorPanel(self.root, templates)
+            except Exception:
+                self.root.destroy()
+                raise
         self.root.update_idletasks()
         try:
             _make_click_through(self.root)
@@ -195,10 +209,23 @@ class OverlayApp:
                 print("Не удалось сохранить диагностику. Подробности: logs/card_screen_vision.log")
         if self._key_pressed(0x79):  # F10 toggle labels
             self.show_labels = not self.show_labels
+        if self._key_pressed(0x76) and self.advisor_panel is not None:  # F7 show/hide advisor
+            try:
+                if self.advisor_panel.window.state() == "withdrawn":
+                    self.advisor_panel.show()
+                else:
+                    self.advisor_panel.hide()
+            except tk.TclError:
+                pass
         if self._key_pressed(0x7B):  # F12 exit
             self.close()
             return
 
+        if self.advisor_panel is not None and self.latest is not None:
+            try:
+                self.advisor_panel.update(self.latest)
+            except Exception:
+                logger.exception("Ошибка обновления панели Durak AI")
         self._draw()
         self.root.after(16, self._poll)
 
@@ -474,7 +501,7 @@ class OverlayApp:
 
     def run(self) -> None:
         print("Отслеживание экрана запущено.")
-        print("F8 — пауза/продолжить | F9 — сохранить диагностику | F10 — подписи вкл./выкл. | F12 — выход")
+        print("F7 — панель Durak AI | F8 — пауза/продолжить | F9 — диагностика | F10 — подписи | F12 — выход")
         try:
             self.root.mainloop()
         finally:

@@ -115,7 +115,13 @@ def main() -> int:
     stop_event = threading.Event()
     worker = CaptureWorker(detector, config.capture_interval_ms, results, stop_event)
     try:
-        app = OverlayApp(language, config, worker, results, stop_event)
+        advisor_enabled = config.getboolean("advisor", "enabled", fallback=False)
+        logger.info("Панель Durak AI: %s", "включена" if advisor_enabled else "выключена")
+        app = OverlayApp(
+            language, config, worker, results, stop_event,
+            advisor_enabled=advisor_enabled,
+            templates=templates,
+        )
         worker.start()
         app.run()
     except Exception:
