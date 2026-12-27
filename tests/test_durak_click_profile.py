@@ -4,8 +4,9 @@ import unittest
 from pathlib import Path
 
 import cv2
+import numpy as np
 
-from engine.card_recognizer import CardRecognizer
+from engine.card_recognizer import CardRecognizer, warp_card
 from engine.config import VisionConfig
 from engine.detector import ScreenCardDetector
 from engine.game_ui import detect_game_ui_state
@@ -19,6 +20,7 @@ class DurakClickProfileTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.templates = GlyphTemplateBank()
+        cls.recognizer = CardRecognizer(cls.templates)
 
     def _read(self, name: str):
         path = FIXTURES / name
@@ -38,9 +40,9 @@ class DurakClickProfileTests(unittest.TestCase):
             table_zone=(0.22, 0.25, 0.78, 0.70),
             zones_custom=True,
         )
-        detector = ScreenCardDetector(CardRecognizer(self.templates), config)
+        detector = ScreenCardDetector(self.recognizer, config)
         detections, diagnostics, _masks = detector.analyze(frame)
-        return detections, diagnostics
+        return frame, detections, diagnostics
 
     def test_central_turn_prompts_and_take_button_are_recognized(self):
         opening = detect_game_ui_state(self._read("new.png"))
@@ -54,9 +56,43 @@ class DurakClickProfileTests(unittest.TestCase):
         self.assertFalse(your_turn["take_available"], your_turn)
 
     def test_flat_hand_cards_and_central_table_card_are_separated(self):
-        opening, opening_diag = self._analyze("new.png")
-        defending, defending_diag = self._analyze("screenshot-2026-12-27-22-52-33.png")
-        your_turn, your_turn_diag = self._analyze("screenshot-2026-12-27-22-52-47.png")
+        opening_frame, opening, opening_diag = self._analyze("new.png")
+        defending_frame, defending, defending_diag = self._analyze("screenshot-2026-12-27-22-52-33.png")
+        your_turn_frame, your_turn, your_turn_diag = self._analyze("screenshot-2026-12-27-22-52-47.png")
+
+        for label, frame, diagnostics in (
+            ("opening", opening_frame, opening_diag),
+            ("defending", defending_frame, defending_diag),
+            ("your_turn", your_turn_frame, your_turn_diag),
+        ):
+            reports = []
+            for candidate in diagnostics.get("candidates", []):
+                quad = np.asarray(candidate.get("quad", []), dtype=np.float32)
+                if quad.shape != (4, 2):
+                    continue
+                warped = warp_card(frame, quad)
+                if warped is None:
+                    continue
+                variants = []
+                for x1, x2, y1, y2 in (
+                    (8, 192, 40, 145),
+                    (15, 185, 35, 125),
+                    (20, 180, 35, 115),
+                    (20, 180, 45, 130),
+                    (5, 195, 25, 115),
+                    (25, 175, 30, 120),
+                    (15, 185, 55, 135),
+                    (25, 175, 35, 105),
+                ):
+                    crop = warped[y1:y2, x1:x2]
+                    rank, confidence = self.templates.classify_rank(crop)
+                    variants.append((f"{x1}:{x2},{y1}:{y2}", rank, round(float(confidence), 3)))
+                reports.append({
+                    "bbox": candidate.get("bbox"),
+                    "detector": (candidate.get("recognized_rank"), candidate.get("recognized_suit")),
+                    "central_variants": variants,
+                })
+            print("DURAK_CLICK_RANK_CROP_DIAGNOSTICS", label, reports)
 
         def hand_cards(items):
             return {f"{item.rank}{item.suit}" for item in items if item.zone == "hand"}
