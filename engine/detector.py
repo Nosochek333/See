@@ -954,7 +954,7 @@ class ScreenCardDetector:
                     )
                 else:
                     valid_component = (
-                        30 <= area <= 1450 and 5 <= glyph_w <= 72 and 9 <= glyph_h <= 66
+                        12 <= area <= 1450 and 3 <= glyph_w <= 72 and 6 <= glyph_h <= 66
                     )
                 if not valid_component:
                     continue
@@ -1402,7 +1402,8 @@ class ScreenCardDetector:
         pair_features = templates.extract_features(pair_inputs, executor=executor)
         pair_classifications = templates.classify_features(
             pair_features, pair_roles, pair_allowed_suits,
-            suit_images=pair_inputs, rank_images=pair_inputs, use_rank_shape=True,
+            suit_images=pair_inputs, use_shape=True,
+            rank_images=pair_inputs, use_rank_shape=True,
         )
         best_predictions: list[dict[str, Any]] = [
             {
@@ -1468,7 +1469,8 @@ class ScreenCardDetector:
             )
             retry_results = templates.classify_features(
                 retry_features, retry_roles, retry_allowed,
-                suit_images=retry_crops, rank_images=retry_crops, use_rank_shape=True,
+                suit_images=retry_crops, use_shape=True,
+                rank_images=retry_crops, use_rank_shape=True,
             )
             for (pair_index, role, adjusted_angle), result in zip(rotation_jobs, retry_results):
                 pair = pair_predictions[pair_index]
@@ -1899,7 +1901,7 @@ class ScreenCardDetector:
 
         white_ratio = self._white_card_surface_ratio(warped)
         diagnostic["white_surface_ratio"] = round(white_ratio, 4)
-        if white_ratio < 0.64:
+        if white_ratio < 0.52:
             diagnostic["recognition_status"] = "not_white_card_surface"
             return None, {
                 "candidate": index + 1,

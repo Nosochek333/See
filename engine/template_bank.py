@@ -582,7 +582,13 @@ class GlyphTemplateBank:
                 results[index][0] = hog_result
                 if (
                     use_rank_shape and rank_images is not None
-                    and hog_result[0] in {"6", "9", "J", "Q", "K", "A", "10"}
+                    and (
+                        hog_result[0] in {"6", "9"}
+                        or (
+                            hog_result[0] in {"J", "Q", "K", "A", "10"}
+                            and hog_result[1] < 0.80
+                        )
+                    )
                 ):
                     shape_label, shape_confidence, _shape_distances = self._classify_rank_shape(
                         rank_images[index]
@@ -591,7 +597,7 @@ class GlyphTemplateBank:
                     # (notably 9/J and 6/9) when its contour match is decisive.
                     if (
                         shape_label != "?"
-                        and shape_confidence >= 0.90
+                        and shape_confidence >= 0.84
                         and shape_label != hog_result[0]
                     ):
                         results[index][0] = (shape_label, shape_confidence)
