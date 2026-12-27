@@ -19,7 +19,10 @@ class VisionTests(unittest.TestCase):
 
     def test_fast_fan_masks_match_legacy_numpy_masks_exactly(self):
         rng = np.random.default_rng(20261227)
-        hsv = rng.integers(0, 256, size=(240, 320, 3), dtype=np.uint8)
+        hsv = np.empty((240, 320, 3), dtype=np.uint8)
+        # OpenCV's 8-bit HSV hue range is 0..179; S and V remain 0..255.
+        hsv[..., 0] = rng.integers(0, 180, size=(240, 320), dtype=np.uint8)
+        hsv[..., 1:] = rng.integers(0, 256, size=(240, 320, 2), dtype=np.uint8)
         hue, saturation, value = cv2.split(hsv)
 
         expected = {
