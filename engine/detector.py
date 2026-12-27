@@ -4,6 +4,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 from concurrent.futures import Executor
+import threading
 import time
 
 import cv2
@@ -59,6 +60,69 @@ class ScreenCardDetector:
 
         self._tracking_gray: np.ndarray | None = None
         self._tracking_scale = 1.0
+        self._zones_lock = threading.Lock()
+        self._hand_zone = tuple(config.hand_zone)
+        self._table_zone = tuple(config.table_zone)
+        self._zones_custom = bool(config.zones_custom)
+
+    def get_zones(self) -> dict[str, tuple[float, float, float, float]]:
+        with self._zones_lock:
+            return {"hand": tuple(self._hand_zone), "table": tuple(self._table_zone)}
+
+    def set_zones(self, hand_zone, table_zone) -> dict[str, tuple[float, float, float, float]]:
+        def normalize(value):
+            if len(value) != 4:
+                raise ValueError("Зона должна содержать x1, y1, x2, y2.")
+            x1, y1, x2, y2 = (float(item) for item in value)
+            x1 = max(0.0, min(0.95, x1))
+            y1 = max(0.0, min(0.95, y1))
+            x2 = max(x1 + 0.05, min(1.0, x2))
+            y2 = max(y1 + 0.05, min(1.0, y2))
+            return (x1, y1, x2, y2)
+
+        hand = normalize(hand_zone)
+        table = normalize(table_zone)
+        with self._zones_lock:
+            self._hand_zone = hand
+            self._table_zone = table
+            self._zones_custom = True
+            return {"hand": tuple(hand), "table": tuple(table)}
+
+    def get_zone_rectangles(self, frame_shape) -> dict[str, tuple[int, int, int, int]]:
+        height, width = int(frame_shape[0]), int(frame_shape[1])
+        native_widescreen = (
+            width >= 1200 and height >= 700 and width / max(1, height) >= 1.55
+        )
+        with self._zones_lock:
+            zones = {"hand": tuple(self._hand_zone), "table": tuple(self._table_zone)}
+            custom = self._zones_custom
+        rectangles = {}
+        for name, zone in zones.items():
+            x1, y1, x2, y2 = zone
+            # Keep the older 4:3 test fixtures calibrated. Native 16:9 captures
+            # and every user-adjusted configuration use the saved rectangle.
+            if not custom and not native_widescreen:
+                y1 = 0.57 if name == "hand" else 0.30
+            rectangles[name] = (
+                max(0, min(width - 1, int(round(x1 * width)))),
+                max(0, min(height - 1, int(round(y1 * height)))),
+                max(1, min(width, int(round(x2 * width)))),
+                max(1, min(height, int(round(y2 * height)))),
+            )
+        return rectangles
+
+    def zone_for_point(self, x: float, y: float, frame_shape) -> str | None:
+        height, width = int(frame_shape[0]), int(frame_shape[1])
+        hits = []
+        for name, (x1, y1, x2, y2) in self.get_zone_rectangles(frame_shape).items():
+            if x1 <= x <= x2 and y1 <= y <= y2:
+                cx, cy = (x1 + x2) * 0.5, (y1 + y2) * 0.5
+                distance = (
+                    ((x - cx) / max(1.0, width)) ** 2
+                    + ((y - cy) / max(1.0, height)) ** 2
+                )
+                hits.append((distance, name))
+        return min(hits)[1] if hits else None
 
     @staticmethod
     def _tracking_view(frame: np.ndarray) -> tuple[np.ndarray, float]:
@@ -693,9 +757,14 @@ class ScreenCardDetector:
                 "trump_rank_crop": rank_crop.copy(),
             }
 
+        rank_family = CardRecognizer._color_family(rank_crop)
         if red_ratio > black_ratio * 1.15:
             allowed_suits = {"H", "D"}
         elif black_ratio > red_ratio * 1.15:
+            allowed_suits = {"S", "C"}
+        elif rank_family == "red":
+            allowed_suits = {"H", "D"}
+        elif rank_family == "black":
             allowed_suits = {"S", "C"}
         else:
             allowed_suits = None
@@ -707,7 +776,9 @@ class ScreenCardDetector:
             # Colour has already constrained the plausible suit family.
             # Compare all templates here so the HOG margin is calibrated in
             # the same way as the standalone suit recognizer.
-            suit, confidence = self.recognizer.templates.classify_suit(rotated)
+            suit, confidence = self.recognizer.templates.classify_suit(
+                rotated, allowed=allowed_suits
+            )
             angle_scores.append({
                 "angle": angle,
                 "suit": suit,
@@ -801,22 +872,17 @@ class ScreenCardDetector:
 
         left = max(0, min(width, int(table_bounds[0])))
         right = max(left, min(width, int(table_bounds[1])))
-        # Native game captures use a widescreen 16:9 layout. Their hand index
-        # strip is narrow and sits low; synthetic regression frames use a wider
-        # vertical search region to preserve coverage of rotated edge cases.
+        # The editable green/red rectangles are the authoritative search ROIs.
+        zone_rectangles = self.get_zone_rectangles(frame.shape)
+        zone_left, zone_top, zone_right, zone_bottom = zone_rectangles[search_zone]
+        left = max(left, zone_left)
+        right = min(right, zone_right)
+        top, bottom = zone_top, zone_bottom
         native_widescreen = (
             width >= 1200 and height >= 700
             and (width / max(1, height)) >= 1.55
         )
-        if search_zone == "table":
-            # The central play area excludes the opponent's nameplate/card backs
-            # and the player's lower hand fan.
-            top = max(0, int(height * (0.35 if native_widescreen else 0.30)))
-            bottom = min(height, int(height * (0.70 if native_widescreen else 0.68)))
-        else:
-            top = max(0, int(height * (0.68 if native_widescreen else 0.57)))
-            bottom = min(height, int(height * 0.93))
-        if right - left < int(width * 0.35) or bottom - top < 40:
+        if right - left < int(width * 0.20) or bottom - top < 40:
             empty_diag["reason"] = "hand_search_region_too_small"
             return [], empty_diag, {}
 
@@ -883,11 +949,11 @@ class ScreenCardDetector:
                     # glyph components, then let edge geometry and pairing
                     # reject portrait artwork.
                     valid_component = (
-                        22 <= area <= 780 and 5 <= glyph_w <= 52 and 7 <= glyph_h <= 56
+                        12 <= area <= 780 and 3 <= glyph_w <= 52 and 6 <= glyph_h <= 56
                     )
                 else:
                     valid_component = (
-                        55 <= area <= 1450 and 7 <= glyph_w <= 72 and 12 <= glyph_h <= 66
+                        30 <= area <= 1450 and 5 <= glyph_w <= 72 and 9 <= glyph_h <= 66
                     )
                 if not valid_component:
                     continue
@@ -903,9 +969,10 @@ class ScreenCardDetector:
                 # a false rank.
                 fragments: list[dict[str, Any]] = []
                 if (
-                    native_widescreen
-                    and x >= width * 0.50
-                    and area >= 300
+                    search_zone == "hand"
+                    and native_widescreen
+                    and x >= width * 0.36
+                    and area >= 260
                     and glyph_h >= 32
                     and glyph_w >= 22
                 ):
@@ -1007,10 +1074,10 @@ class ScreenCardDetector:
                 union_height = union_box[3] - union_box[1]
                 can_join = (
                     previous["color"] == component["color"]
-                    and -2 <= gap <= 4
-                    and overlap_y / min_height >= 0.55
-                    and abs(previous["center"][1] - component["center"][1]) <= 7.0
-                    and union_width <= 52
+                    and -2 <= gap <= 8
+                    and overlap_y / min_height >= 0.42
+                    and abs(previous["center"][1] - component["center"][1]) <= 10.0
+                    and union_width <= 60
                     and union_height <= 66
                     and previous["area"] + component["area"] <= 1450
                 )
@@ -1040,7 +1107,7 @@ class ScreenCardDetector:
         # The exposed-edge filter is calibrated for native desktop captures.
         # Small synthetic/test frames do not preserve enough pixels around the
         # rotated card borders to make this test meaningful.
-        edge_validation_enabled = native_widescreen
+        edge_validation_enabled = native_widescreen and search_zone == "hand"
 
         def patch_ratio(mask: np.ndarray, point: tuple[float, float], radius: int = 4) -> float:
             px = int(round(point[0] - left))
@@ -1333,7 +1400,7 @@ class ScreenCardDetector:
 
         pair_features = templates.extract_features(pair_inputs, executor=executor)
         pair_classifications = templates.classify_features(
-            pair_features, pair_roles, pair_allowed_suits
+            pair_features, pair_roles, pair_allowed_suits, suit_images=pair_inputs
         )
         best_predictions: list[dict[str, Any]] = [
             {
@@ -1398,7 +1465,7 @@ class ScreenCardDetector:
                 retry_crops, executor=executor
             )
             retry_results = templates.classify_features(
-                retry_features, retry_roles, retry_allowed
+                retry_features, retry_roles, retry_allowed, suit_images=retry_crops
             )
             for (pair_index, role, adjusted_angle), result in zip(rotation_jobs, retry_results):
                 pair = pair_predictions[pair_index]
@@ -1420,10 +1487,10 @@ class ScreenCardDetector:
                 raw_rank = templates.classify_rank(rank_component["crop"])
                 best_rank, best_confidence = pair["rank_result"]
                 if (
-                    raw_rank[0] == "Q"
-                    and raw_rank[1] >= 0.53
-                    and best_rank != "Q"
-                    and best_confidence - raw_rank[1] <= 0.08
+                    raw_rank[0] in {"J", "Q", "K", "A"}
+                    and raw_rank[1] >= 0.54
+                    and best_rank != raw_rank[0]
+                    and best_confidence - raw_rank[1] <= 0.10
                 ):
                     pair["rank_result"] = raw_rank
                     pair["rank_angle"] = 0.0
@@ -1459,7 +1526,11 @@ class ScreenCardDetector:
             # The far-right index can be strongly occluded by the adjacent
             # card. Keep its weaker-but-geometrically-valid pair for review;
             # the advisor still warns on low confidence.
-            minimum_pair_score = 0.58 if pair.get("far_right_pair") else 0.68
+            minimum_pair_score = (
+                0.56 if search_zone == "table"
+                else 0.58 if pair.get("far_right_pair")
+                else 0.68
+            )
             if score < minimum_pair_score:
                 continue
             pair_options.append({
@@ -1835,6 +1906,11 @@ class ScreenCardDetector:
         else:
             diagnostic["recognition_status"] = "recognized"
             status = "recognized"
+            zone = candidate.get("zone") or self.zone_for_point(
+                (bbox[0] + bbox[2]) * 0.5,
+                (bbox[1] + bbox[3]) * 0.5,
+                frame.shape,
+            ) or "unknown"
             detection = CardDetection(
                 rank=recognized.rank,
                 suit=recognized.suit,
@@ -1843,14 +1919,7 @@ class ScreenCardDetector:
                 suit_confidence=recognized.suit_confidence,
                 quad=tuple((int(x), int(y)) for x, y in candidate["quad"]),
                 bbox=bbox,
-                zone=(
-                    "table"
-                    if (
-                        frame.shape[0] * 0.18 <= (bbox[1] + bbox[3]) * 0.5 <= frame.shape[0] * 0.72
-                        and frame.shape[1] * 0.16 <= (bbox[0] + bbox[2]) * 0.5 <= frame.shape[1] * 0.82
-                    )
-                    else "unknown"
-                ),
+                zone=zone,
             )
 
         return detection, {
@@ -1967,8 +2036,19 @@ class ScreenCardDetector:
         diagnostics["candidates_before_dedup"] = len(found)
         selected: list[dict[str, Any]] = []
         selected_boxes: list[tuple[int, int, int, int]] = []
+        outside_zones = 0
         for candidate in found:
             bbox = candidate["bbox"]
+            zone = self.zone_for_point(
+                (bbox[0] + bbox[2]) * 0.5,
+                (bbox[1] + bbox[3]) * 0.5,
+                prepared.frame.shape,
+            )
+            if zone is None:
+                candidate["diagnostic"]["status"] = "outside_detection_zones"
+                outside_zones += 1
+                continue
+            candidate["zone"] = zone
             duplicate = any(self._iou(bbox, prev) > 0.58 for prev in selected_boxes)
             if not duplicate:
                 duplicate = any(
@@ -1994,6 +2074,8 @@ class ScreenCardDetector:
                 candidate["diagnostic"]["status"] = "max_candidates_limit"
 
         diagnostics["candidates_after_dedup"] = len(selected)
+        diagnostics["candidates_outside_zones"] = outside_zones
+        diagnostics["zones_normalized"] = self.get_zones()
         # Include the strongest 250 shape candidates for useful but bounded F9 reports.
         diagnostics["candidates"] = [item["diagnostic"] for item in found[:250]]
         return CandidateAnalysis(
