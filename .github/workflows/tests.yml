@@ -71,6 +71,35 @@ jobs:
                   )
           with open("screenshot-diagnostics/diagnostics.json", "w", encoding="utf-8") as file:
               json.dump({"hand": hand, "table": table, "diagnostics": diagnostics}, file, ensure_ascii=False, indent=2)
+
+          # Keep the older far-right-card regression under the same detector
+          # calibration so a fix for the latest screenshot cannot regress it.
+          legacy = cv2.imread("screenshots/000.jpg", cv2.IMREAD_COLOR)
+          if legacy is not None:
+              with ThreadPoolExecutor(max_workers=4) as pool:
+                  legacy_detections, legacy_diag, legacy_masks = detector.analyze(legacy, executor=pool)
+              legacy_hand = sorted(
+                  f"{d.rank}{d.suit}" for d in legacy_detections
+                  if d.bbox[1] >= int(legacy.shape[0] * 0.68)
+              )
+              legacy_fan = legacy_diag.get("fan_index", {})
+              print("SCREEN_000_HAND", legacy_hand)
+              print("SCREEN_000_ZONES", legacy_diag.get("zones"))
+              print("SCREEN_000_FAN_CANDIDATES", legacy_fan.get("candidates"))
+              print("SCREEN_000_FAN_HYPOTHESES", legacy_fan.get("hypotheses"))
+              print("SCREEN_000_TIMINGS_MS", legacy_diag.get("timings_ms"))
+              if "fan_components" in legacy_masks:
+                  cv2.imwrite("screenshot-diagnostics/screen000_fan_components.png", legacy_masks["fan_components"])
+              with open("screenshot-diagnostics/screen000.json", "w", encoding="utf-8") as file:
+                  json.dump({
+                      "hand": legacy_hand,
+                      "detections": [
+                          {"rank": d.rank, "suit": d.suit, "confidence": d.confidence,
+                           "bbox": d.bbox, "anchor": d.anchor}
+                          for d in legacy_detections
+                      ],
+                      "diagnostics": legacy_diag,
+                  }, file, ensure_ascii=False, indent=2)
           PY
       - name: Upload screenshot calibration artifacts
         uses: actions/upload-artifact@v4
