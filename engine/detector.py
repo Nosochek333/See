@@ -1459,11 +1459,7 @@ class ScreenCardDetector:
             # The far-right index can be strongly occluded by the adjacent
             # card. Keep its weaker-but-geometrically-valid pair for review;
             # the advisor still warns on low confidence.
-            minimum_pair_score = (
-                0.60 if search_zone == "table"
-                else 0.58 if pair.get("far_right_pair")
-                else 0.68
-            )
+            minimum_pair_score = 0.58 if pair.get("far_right_pair") else 0.68
             if score < minimum_pair_score:
                 continue
             pair_options.append({

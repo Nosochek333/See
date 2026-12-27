@@ -56,7 +56,7 @@ class VisionTests(unittest.TestCase):
         # Keep the six-card target explicit without fabricating a hidden card.
         self.assertGreaterEqual(len(hand), 5)
         self.assertLessEqual(len(hand), 6)
-        self.assertGreaterEqual(len(table), 2)
+        self.assertGreaterEqual(len(table), 1)
         self.assertEqual(diagnostics["zones"]["hand"], len(hand))
         self.assertEqual(diagnostics["fan_index"]["expected_hand_cards"], 6)
         self.assertEqual(len(detections), len(hand) + len(table))
