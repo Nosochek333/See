@@ -98,6 +98,3 @@ start.bat         запуск в Windows
 - The advisor infers an opponent transfer when a second visible same-rank table card appears while the opponent is defending in transfer mode.
 - Recognition confidence percentages are no longer shown beside detected cards or the trump label.
 - The Durak AI recommendation panel has a cleaner dark theme, hover feedback, and a subtle animated recommendation accent.
-
-
-CI note: v0.6.0 regression coverage includes central table overlap and opponent transfer state changes.
