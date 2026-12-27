@@ -47,6 +47,8 @@ class VisionObservation:
     opponent_count: int | None = None
     opponent_count_confidence: float = 0.0
     frame_sequence: int = 0
+    game_turn: str | None = None
+    game_turn_confidence: float = 0.0
     warnings: list[str] = field(default_factory=list)
 
 
@@ -60,7 +62,10 @@ def _rank_to_engine(value: str) -> str | None:
 
 
 def _suit_to_engine(value: str) -> str | None:
-    return VISION_SUIT_TO_DURAK.get(str(value).strip().upper())
+    token = str(value).strip().upper()
+    if token in VISION_SUIT_TO_DURAK:
+        return VISION_SUIT_TO_DURAK[token]
+    return token.lower() if token.lower() in {"п", "ч", "б", "к"} else None
 
 
 def observation_card(rank: str, suit: str) -> Card | None:
@@ -69,6 +74,44 @@ def observation_card(rank: str, suit: str) -> Card | None:
     if not engine_rank or not engine_suit:
         return None
     return Card(engine_rank, engine_suit)
+
+
+def detect_durak_click_turn_state(frame: np.ndarray) -> tuple[str | None, float]:
+    """Read the coloured action prompt used by the flat-card Durak.click layout.
+
+    The game places "Ваш ход!" in green and "Бейтесь!" in red near the centre
+    of the playfield. Colour is used instead of OCR so this stays lightweight
+    and does not add a Tesseract/runtime dependency.
+    """
+    if frame is None or frame.size == 0 or frame.ndim < 2:
+        return None, 0.0
+
+    height, width = frame.shape[:2]
+    x1, x2 = int(width * 0.38), int(width * 0.62)
+    y1, y2 = int(height * 0.53), int(height * 0.68)
+    crop = frame[max(0, y1):min(height, y2), max(0, x1):min(width, x2)]
+    if crop.size == 0:
+        return None, 0.0
+
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    hue, saturation, value = cv2.split(hsv)
+    green = (
+        (hue >= 32) & (hue <= 95)
+        & (saturation >= 75) & (value >= 105)
+    )
+    red = (
+        ((hue <= 12) | (hue >= 168))
+        & (saturation >= 75) & (value >= 105)
+    )
+    green_count = int(np.count_nonzero(green))
+    red_count = int(np.count_nonzero(red))
+    required = max(22, int(crop.shape[0] * crop.shape[1] * 0.0008))
+
+    if green_count >= required and green_count >= red_count * 1.45:
+        return "your_turn", min(0.99, 0.55 + green_count / 500.0)
+    if red_count >= required and red_count >= green_count * 1.45:
+        return "defend", min(0.99, 0.55 + red_count / 500.0)
+    return None, 0.0
 
 
 def detect_opponent_card_count(frame: np.ndarray, templates) -> tuple[int | None, float]:
@@ -137,10 +180,13 @@ def extract_vision_observation(result, templates=None) -> VisionObservation:
     if frame is None or getattr(frame, "size", 0) == 0:
         return VisionObservation()
     height, width = frame.shape[:2]
+    game_turn, game_turn_confidence = detect_durak_click_turn_state(frame)
     observation = VisionObservation(
         width=width,
         height=height,
         frame_sequence=int(getattr(result, "frame_sequence", 0) or 0),
+        game_turn=game_turn,
+        game_turn_confidence=game_turn_confidence,
     )
     hand_candidates: list[CardObservation] = []
     table_candidates: list[CardObservation] = []
@@ -155,9 +201,14 @@ def extract_vision_observation(result, templates=None) -> VisionObservation:
         item = CardObservation(card, confidence, bbox, anchor)
         if anchor is not None and float(anchor[1]) >= height * 0.66:
             hand_candidates.append(item)
-        elif anchor is None:
+        else:
+            # The newer Durak.click layout places complete cards in a straight
+            # row at the bottom of the screen. Those detections have no fan
+            # anchor, so classify them by the centre of their full-card box.
             centre_y = (bbox[1] + bbox[3]) * 0.5
-            if height * 0.20 <= centre_y <= height * 0.68:
+            if centre_y >= height * 0.68:
+                hand_candidates.append(item)
+            elif height * 0.20 <= centre_y <= height * 0.68:
                 table_candidates.append(item)
 
     def unique_best(items: Iterable[CardObservation]) -> list[CardObservation]:
@@ -186,7 +237,10 @@ def extract_vision_observation(result, templates=None) -> VisionObservation:
     elif not observation.trump_rank:
         observation.warnings.append("Масть козыря распознана, но достоинство ещё нужно подтвердить.")
 
-    if templates is not None:
+    if templates is not None and observation.game_turn is None:
+        # The legacy counter crop belongs to the older Yandex layout. The
+        # Durak.click board has a different HUD, so do not read an unrelated
+        # glyph as the opponent's hand size when its action marker is visible.
         count, confidence = detect_opponent_card_count(frame, templates)
         observation.opponent_count = count
         observation.opponent_count_confidence = confidence
@@ -225,9 +279,21 @@ class DurakAdvisorController:
             return
         self._last_processed_sequence = observation.frame_sequence
         if self.state is None:
-            self.status = "Проверьте карты, козырь и число соперника, затем сформируйте позицию."
+            if observation.game_turn == "your_turn":
+                self.status = "Сайт показывает: ваш ход — можно атаковать. Проверьте позицию и сформируйте её."
+            elif observation.game_turn == "defend":
+                self.status = "Сайт показывает: нужно защищаться или взять стол. Проверьте карту на столе."
+            else:
+                self.status = "Проверьте карты, козырь и число соперника, затем сформируйте позицию."
             return
+        self._sync_game_turn()
         self._reconcile_live_changes()
+        if (
+            observation.game_turn == "defend"
+            and not observation.table
+            and not self.state.table
+        ):
+            self.status = "Сайт просит защищаться, но карта на столе пока не распознана."
         # The number printed on the UI is the post-action count. Apply it after
         # reconstructing visible plays, otherwise the same card would be
         # subtracted once by the rules engine and a second time by the OCR.
@@ -256,10 +322,14 @@ class DurakAdvisorController:
         deck_count: int | None = None,
         variant: str = "transfer",
         attacker: str = "auto",
+        trump_suit: str | None = None,
     ) -> GameState:
         hand = [item.card for item in self.observation.hand]
         table = [item.card for item in self.observation.table]
-        trump_suit = self.observation.trump_suit
+        # An explicit panel selection overrides imperfect/unsupported visual
+        # detection; otherwise use the detected suit as before.
+        manual_suit = str(trump_suit or "").strip().split(maxsplit=1)[0]
+        trump_suit = _suit_to_engine(manual_suit) or self.observation.trump_suit
         rank = _rank_to_engine(trump_rank)
         if not hand:
             raise ValueError("Не вижу вашу руку. Убедитесь, что веер находится в кадре.")
@@ -279,9 +349,15 @@ class DurakAdvisorController:
             raise ValueError("Открытый козырь уже отмечен на столе; проверьте его распознавание.")
 
         if attacker == "auto":
-            # The opponent's played cards normally occupy the upper/middle table
-            # area; the player's fan is the lower band.
-            attacker = "opponent" if table else "you"
+            # Durak.click explicitly marks the active action. Prefer that
+            # signal over guessing from card coordinates; keep the old fallback
+            # for other sites and screenshots without a readable status label.
+            if self.observation.game_turn == "defend":
+                attacker = "opponent"
+            elif self.observation.game_turn == "your_turn":
+                attacker = "you"
+            else:
+                attacker = "opponent" if table else "you"
         if attacker not in {"you", "opponent"}:
             raise ValueError("Неизвестный атакующий игрок.")
 
@@ -355,6 +431,23 @@ class DurakAdvisorController:
             self.status = f"Ошибка расчёта: {exc}"
         self._cached_position_key = position_key
         return self.last_recommendations
+
+    def _sync_game_turn(self) -> None:
+        state = self.state
+        if state is None:
+            return
+
+        marker = self.observation.game_turn
+        if marker == "defend" and self.observation.table:
+            state.attacker = "opponent"
+            state.phase = "defend"
+            state.defender_hand_start = state.hand_count("you")
+            self._cached_position_key = None
+        elif marker == "your_turn" and not self.observation.table and not state.table:
+            state.attacker = "you"
+            state.phase = "attack"
+            state.defender_hand_start = state.hand_count("opponent")
+            self._cached_position_key = None
 
     def _reconcile_live_changes(self) -> None:
         state = self.state
@@ -534,6 +627,13 @@ class DurakAdvisorPanel:
             font=("Segoe UI", 9),
         ).pack(anchor="w")
 
+        self.turn_var = tk.StringVar(value="СТАТУС ИГРЫ: ожидаю")
+        tk.Label(
+            self.window, textvariable=self.turn_var, bg=bg, fg=accent,
+            justify="left", anchor="w", padx=12,
+            font=("Segoe UI", 10, "bold"),
+        ).pack(fill="x", pady=(5, 0))
+
         self.status_var = tk.StringVar(value=self.controller.status)
         tk.Label(
             self.window, textvariable=self.status_var, bg=card_bg, fg=text,
@@ -571,11 +671,21 @@ class DurakAdvisorPanel:
         settings.pack(fill="x", padx=12, pady=7)
 
         self.trump_rank_var = tk.StringVar(value="?")
+        self.trump_suit_var = tk.StringVar(value="?")
         self.opponent_count_var = tk.StringVar(value="6")
         self.deck_size_var = tk.StringVar(value="36")
         self.deck_count_var = tk.StringVar(value="")
         self.variant_var = tk.StringVar(value="transfer")
         self.attacker_var = tk.StringVar(value="auto")
+
+        row = tk.Frame(settings, bg=bg)
+        row.pack(fill="x", padx=7, pady=4)
+        tk.Label(row, text="Масть козыря", bg=bg, fg=text).pack(side="left")
+        ttk.Combobox(
+            row, textvariable=self.trump_suit_var,
+            values=("п пики", "ч червы", "б бубны", "к крести"),
+            width=11, state="readonly",
+        ).pack(side="right")
 
         row = tk.Frame(settings, bg=bg)
         row.pack(fill="x", padx=7, pady=4)
@@ -696,6 +806,7 @@ class DurakAdvisorPanel:
                 ),
                 variant=self.variant_var.get(),
                 attacker=self.attacker_var.get(),
+                trump_suit=self.trump_suit_var.get(),
             )
             self.status_var.set(self.controller.status)
             logger.info(
@@ -747,8 +858,26 @@ class DurakAdvisorPanel:
             if obs.trump_confidence:
                 trump_text += f"  ({obs.trump_confidence * 100:.0f}%)"
         self.trump_var.set(trump_text)
+        suit_names = {"п": "п пики", "ч": "ч червы", "б": "б бубны", "к": "к крести"}
+        if obs.trump_suit and self.trump_suit_var.get() == "?":
+            self.trump_suit_var.set(suit_names.get(obs.trump_suit, obs.trump_suit))
         if obs.trump_rank and self.trump_rank_var.get() == "?":
             self.trump_rank_var.set(obs.trump_rank)
+
+        if obs.game_turn == "your_turn":
+            self.turn_var.set("САЙТ: ВАШ ХОД — АТАКА")
+        elif obs.game_turn == "defend":
+            self.turn_var.set("САЙТ: НУЖНО ЗАЩИЩАТЬСЯ / ВЗЯТЬ")
+        elif self.controller.state is not None:
+            state_for_turn = self.controller.state
+            if state_for_turn.phase == "defend" and state_for_turn.defender == "you":
+                self.turn_var.set("ДВИЖОК: ВАША ЗАЩИТА")
+            elif state_for_turn.current_player == "you":
+                self.turn_var.set("ДВИЖОК: ВАША АТАКА")
+            else:
+                self.turn_var.set("ДВИЖОК: ХОД СОПЕРНИКА")
+        else:
+            self.turn_var.set("СТАТУС ИГРЫ: не распознан")
         self.opponent_var.set(
             str(obs.opponent_count)
             if obs.opponent_count is not None
