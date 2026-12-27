@@ -30,7 +30,7 @@ class DurakClickProfileTests(unittest.TestCase):
     def _analyze(self, name: str):
         frame = self._read(name)
         config = VisionConfig(
-            processing_width=1100,
+            processing_width=1200,
             min_card_area=1500,
             max_candidates=48,
             min_confidence=0.55,
@@ -89,19 +89,26 @@ class DurakClickProfileTests(unittest.TestCase):
             self.assertEqual(diagnostics["fan_index"]["index_edge_background"], "dark_canvas")
 
     def test_status_prompt_selects_attacker_when_position_is_initialized(self):
-        from engine.advisor import CardObservation, DurakAdvisorController, VisionObservation
-        from game.cards import Card
+        from engine.advisor import (
+            CardObservation, DurakAdvisorController, VisionObservation,
+            observation_card,
+        )
 
         hand = [
-            CardObservation(Card(rank, suit), 0.95, (index * 10, 800, index * 10 + 5, 820))
+            CardObservation(
+                observation_card(rank, suit), 0.95,
+                (index * 10, 800, index * 10 + 5, 820),
+            )
             for index, (rank, suit) in enumerate(
                 [("K", "H"), ("10", "H"), ("J", "C"), ("6", "D"), ("A", "S"), ("Q", "S")]
             )
         ]
-        table = [CardObservation(Card("7", "C"), 0.95, (800, 370, 850, 470))]
+        table = [
+            CardObservation(observation_card("7", "C"), 0.95, (800, 370, 850, 470))
+        ]
         controller = DurakAdvisorController()
         controller.update_observation(VisionObservation(
-            hand=hand, table=table, trump_suit="S", trump_rank="3",
+            hand=hand, table=table, trump_suit="п", trump_rank="3",
             game_prompt="defend", take_available=True, frame_sequence=1,
         ))
         state = controller.initialize(trump_rank="3", opponent_count=6, attacker="auto")
