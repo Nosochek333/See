@@ -225,6 +225,7 @@ class DurakAdvisorController:
         self._manual_deck_count = False
         self._last_hand: set[Card] = set()
         self._last_table: set[Card] = set()
+        self._awaiting_table_clear = False
 
     def update_observation(self, observation: VisionObservation) -> None:
         self.observation = observation
@@ -369,61 +370,102 @@ class DurakAdvisorController:
             return
         observed_hand = {item.card for item in self.observation.hand}
         observed_table = {item.card for item in self.observation.table}
-        removed_from_hand = state.your_hand and (set(state.your_hand) - observed_hand)
-        new_table_cards = observed_table - set(state.table_cards)
 
-        # A single removed card plus a new face-up card is a clear own move.
-        if len(removed_from_hand) == 1 and len(new_table_cards) == 1:
-            card = next(iter(removed_from_hand))
-            if card in new_table_cards and state.current_player == "you":
-                action = "attack"
-                if state.phase == "defend" and state.defender == "you":
-                    action = (
-                        "transfer"
-                        if state.variant == "transfer"
-                        and any(card.rank == item.rank for item in state.table_cards)
-                        else "defend"
-                    )
-                self._apply_visible_action("you", action, card)
+        # After Bito/take, the table can remain visible for a few captured
+        # frames. Do not replay those stale cards as a new attack/transfer.
+        if self._awaiting_table_clear:
+            if observed_table:
+                additions = observed_hand - set(state.your_hand)
+                known = (
+                    set(state.your_hand) | set(state.table_cards) | set(state.discard)
+                    | set(state.opponent_known) | set(state.opponent_played)
+                )
+                if additions:
+                    state.your_hand.extend(card for card in sorted(additions, key=str) if card not in known)
+                self._last_hand = observed_hand
+                self._last_table = observed_table
+                return
+            self._awaiting_table_clear = False
 
-        # A new face-up table card not belonging to our hand is a visible
-        # opponent play. During our defence the attacker may throw in another
-        # card even though the current player remains the defender.
-        state_table = set(state.table_cards)
-        for card in sorted(observed_table - state_table, key=str):
-            if card in state.your_hand:
-                continue
-            opponent_attack_during_our_defence = (
-                state.phase == "defend" and state.attacker == "opponent"
-            )
-            if state.current_player != "opponent" and not opponent_attack_during_our_defence:
+        removed_from_hand = set(state.your_hand) - observed_hand
+        new_table_items = [
+            item for item in self.observation.table
+            if item.card not in set(state.table_cards)
+        ]
+        new_table_cards = {item.card for item in new_table_items}
+
+        # If a card disappears from our hand and appears face-up at once, it is
+        # our play. Match by identity first; don't assume only one card changed.
+        own_visible = [item for item in new_table_items if item.card in removed_from_hand]
+        for item in sorted(own_visible, key=lambda value: value.bbox[0]):
+            card = item.card
+            if state.current_player != "you":
                 continue
             action = "attack"
-            if state.phase == "defend" and state.defender == "opponent":
-                # In transfer mode, a same-rank card appearing as the second
-                # (or later) table card is a transfer, not an ordinary cover.
-                visible_count = len(observed_table)
-                is_transfer = (
-                    state.variant == "transfer"
-                    and visible_count >= 2
-                    and any(card.rank == item.rank for item in state.table_cards)
+            if state.phase == "defend" and state.defender == "you":
+                action = (
+                    "transfer"
+                    if state.variant == "transfer"
+                    and any(card.rank == table_card.rank for table_card in state.table_cards)
+                    else "defend"
                 )
-                action = "transfer" if is_transfer else "defend"
+            self._apply_visible_action("you", action, card)
+
+        # Re-evaluate the pending difference after own plays have been applied.
+        state_table = set(state.table_cards)
+        opponent_items = [
+            item for item in new_table_items
+            if item.card not in state.your_hand and item.card not in state_table
+        ]
+        opponent_items.sort(key=lambda value: value.bbox[0])
+
+        # An opponent that is currently defending can transfer instead of
+        # covering. Detect the same-rank card first, before a batch of table
+        # deltas can change the phase and confuse the remaining event.
+        transfer_item = None
+        if (
+            state.phase == "defend"
+            and state.defender == "opponent"
+            and state.variant == "transfer"
+            and state.hand_count(state.attacker) >= len(state.table) + 1
+        ):
+            table_ranks = {card.rank for card in state.table_cards}
+            transfer_item = next(
+                (item for item in opponent_items if item.card.rank in table_ranks),
+                None,
+            )
+        if transfer_item is not None:
+            self._apply_visible_action("opponent", "transfer", transfer_item.card)
+            opponent_items = [item for item in opponent_items if item is not transfer_item]
+
+        for item in opponent_items:
+            card = item.card
+            if card in state.your_hand or card in state.table_cards:
+                continue
+            # If the opponent is attacking, a newly visible card is an attack
+            # or throw-in. If the opponent is defending, it must be a cover.
+            if state.phase == "defend" and state.defender == "opponent":
+                action = "defend"
+            elif state.attacker == "opponent" and state.phase in {"attack", "defend", "after_defense"}:
+                action = "attack"
+            else:
+                continue
             self._apply_visible_action("opponent", action, card)
 
-        # Additions to our hand usually represent a draw. Reconcile only cards
-        # absent from every known game zone to avoid silently duplicating cards.
+        # Cards newly appearing in our hand usually represent a draw or taking
+        # the table. Reconcile only cards absent from every known game zone.
         current_known = (
             set(state.your_hand) | set(state.table_cards) | set(state.discard)
             | set(state.opponent_known) | set(state.opponent_played)
         )
         additions = observed_hand - set(state.your_hand)
-        if additions and all(card not in current_known for card in additions):
-            state.your_hand.extend(sorted(additions, key=str))
+        if additions:
+            state.your_hand.extend(sorted(
+                (card for card in additions if card not in current_known), key=str
+            ))
 
-        # Table disappearance is intentionally not guessed as "бито" or "взял":
-        # the panel asks for a one-click confirmation because these outcomes have
-        # different effects on discard, hand sizes and card probabilities.
+        # A disappeared table is not automatically classified as Bito or pickup:
+        # the button/visible hand delta confirms which of those two outcomes occurred.
         if state.table and not observed_table:
             self.status = "Стол исчез. Подтвердите «Бито» или «Взял стол» в панели."
         self._last_hand = observed_hand
@@ -455,9 +497,10 @@ class DurakAdvisorController:
         if self.state is None:
             return
         state = self.state
-        if state.phase != "after_defense" or not state.all_table_defended:
-            self.status = "«Бито» возможно только после полной защиты."
+        if state.phase not in {"defend", "after_defense"} or not state.all_table_defended:
+            self.status = "«Бито» возможно только после того, как все атаки закрыты."
             return
+        state.phase = "after_defense"
         # Apply the legal round-ending state change without asking the console
         # for cards. The live hand tracker supplies any cards drawn on screen.
         old_attacker, old_defender = state.attacker, state.defender
@@ -467,6 +510,8 @@ class DurakAdvisorController:
         state.phase = "attack"
         state.defender_hand_start = state.hand_count(state.defender)
         state.round_number += 1
+        self._awaiting_table_clear = True
+        self._last_table = set(self.observation.table)
         self.status = f"Подтверждено «бито». Следующий атакующий: {state.attacker}."
         self.recalculate()
 
@@ -488,6 +533,8 @@ class DurakAdvisorController:
         state.phase = "attack"
         state.round_number += 1
         state.defender_hand_start = state.hand_count(state.defender)
+        self._awaiting_table_clear = True
+        self._last_table = set(self.observation.table)
         self.status = f"{'Вы' if actor == 'you' else 'Соперник'} взял стол."
         self.recalculate()
 
@@ -497,6 +544,7 @@ class DurakAdvisorController:
         self._manual_deck_count = False
         self._last_hand.clear()
         self._last_table.clear()
+        self._awaiting_table_clear = False
         self.status = "Позиция сброшена. Наблюдение продолжается."
         self.last_recommendations = []
 
@@ -700,22 +748,31 @@ class DurakAdvisorPanel:
             justify="left", anchor="nw", wraplength=318,
             font=("Segoe UI", 9), padx=9, pady=4,
         ).pack(fill="x")
+        self.actions_var = tk.StringVar(value="")
+        tk.Label(
+            best, textvariable=self.actions_var, bg=card_bg, fg="#c6d6e2",
+            justify="left", anchor="nw", wraplength=318,
+            font=("Segoe UI", 9, "bold"), padx=9, pady=5,
+        ).pack(fill="x")
 
         buttons = tk.Frame(self.window, bg=bg)
         buttons.pack(fill="x", padx=12, pady=(1, 10))
-        tk.Button(
+        self.pass_button = tk.Button(
             buttons, text="БИТО", command=self.confirm_pass,
-            bg="#245c4b", fg="white", relief="flat", width=10,
-        ).pack(side="left", padx=2)
-        tk.Button(
+            bg="#16865e", fg="white", relief="flat", width=10,
+        )
+        self.pass_button.pack(side="left", padx=2)
+        self.your_take_button = tk.Button(
             buttons, text="Я ВЗЯЛ", command=lambda: self.confirm_take("you"),
             bg="#3b4550", fg="white", relief="flat", width=10,
-        ).pack(side="left", padx=2)
-        tk.Button(
+        )
+        self.your_take_button.pack(side="left", padx=2)
+        self.opponent_take_button = tk.Button(
             buttons, text="СОПЕРНИК ВЗЯЛ",
             command=lambda: self.confirm_take("opponent"),
             bg="#3b4550", fg="white", relief="flat",
-        ).pack(side="left", padx=2)
+        )
+        self.opponent_take_button.pack(side="left", padx=2)
 
     def update(self, result) -> None:
         if result is None or getattr(result, "frame", None) is None:
@@ -806,8 +863,22 @@ class DurakAdvisorPanel:
             self.stock_var.set("—")
             self.best_var.set("Проверьте поля и нажмите «Сформировать позицию».")
             self.explanation_var.set("\n".join(obs.warnings))
+            self.actions_var.set("")
+            self.pass_button.configure(state="disabled")
+            self.your_take_button.configure(state="disabled")
+            self.opponent_take_button.configure(state="disabled")
             self.status_var.set(self.controller.status)
             return
+
+        self.pass_button.configure(
+            state="normal" if state.table and state.all_table_defended else "disabled"
+        )
+        self.your_take_button.configure(
+            state="normal" if state.table and state.phase == "defend" and state.defender == "you" else "disabled"
+        )
+        self.opponent_take_button.configure(
+            state="normal" if state.table and state.phase == "defend" and state.defender == "opponent" else "disabled"
+        )
 
         self.opponent_var.set(str(state.opponent_count))
         self.stock_var.set(f"{state.deck_count} карт")
@@ -822,6 +893,7 @@ class DurakAdvisorPanel:
             self.explanation_var.set(
                 forecast_opponent_move(state) or "Проверьте распознанную позицию."
             )
+            self.actions_var.set("ДОСТУПНЫЕ ДЕЙСТВИЯ: ожидание.")
             return
 
         best = options[0]
@@ -843,4 +915,17 @@ class DurakAdvisorPanel:
             best.explanation + probability
             + (f"\n\nПРОВЕРКА: {warnings_text}" if warnings_text else "")
         )
+        action_names = {
+            "attack": "АТАКОВАТЬ",
+            "defend": "ЗАЩИТИТЬ",
+            "transfer": "ПЕРЕВЕСТИ",
+            "take": "ВЗЯТЬ",
+            "pass": "БИТО",
+        }
+        action_lines = [
+            f"• {action_names.get(item.action, item.action.upper())}"
+            + (f" — {full_card_name(item.card).upper()}" if item.card else "")
+            for item in options
+        ]
+        self.actions_var.set("ДОСТУПНЫЕ ДЕЙСТВИЯ:\n" + "\n".join(action_lines))
 

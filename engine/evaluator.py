@@ -537,6 +537,17 @@ def recommend_transfer(state: GameState) -> Recommendation | None:
 
 def recommend(state: GameState) -> list[Recommendation]:
     results: list[Recommendation] = []
+
+    # Once every visible attack is covered, always expose the explicit Bito
+    # confirmation, even though the next formal turn belongs to the attacker.
+    if state.table and state.all_table_defended:
+        results.append(Recommendation(
+            action="pass", card=None, score=0.0, probability=None,
+            explanation="Все карты на столе закрыты. Нажми «БИТО», когда соперник закончил подкидывать.",
+        ))
+        if state.current_player != "you":
+            return results
+
     if state.current_player != "you":
         return results
     if state.phase == "defend":
@@ -546,6 +557,15 @@ def recommend(state: GameState) -> list[Recommendation]:
             results.append(defense)
         if transfer:
             results.append(transfer)
+        # Show pickup as an explicit alternative even when a cheap full
+        # defence exists; the user can compare both legal decisions.
+        if state.defender == "you" and state.table and not any(
+            item.action == "take" for item in results
+        ):
+            results.append(Recommendation(
+                action="take", card=None, score=-_pickup_cost(state), probability=None,
+                explanation=f"Можно взять весь стол ({len(state.table_cards)} карт), вместо траты карт на защиту.",
+            ))
         results.sort(key=lambda item: item.score, reverse=True)
         return results
     attack = recommend_attack(state)
