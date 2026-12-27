@@ -1548,7 +1548,7 @@ class ScreenCardDetector:
             # card. Keep its weaker-but-geometrically-valid pair for review;
             # the advisor still warns on low confidence.
             minimum_pair_score = (
-                0.56 if search_zone == "table"
+                0.72 if search_zone == "table"
                 else 0.58 if pair.get("far_right_pair")
                 else 0.68
             )
@@ -2250,7 +2250,19 @@ class ScreenCardDetector:
         table_replaced = 0
         table_duplicates = 0
         for table_item in table_index_results:
-            match_index, same_identity = match_existing(table_item, "table")
+            # Table cards may be laid directly on top of each other. Their
+            # bounding boxes can overlap almost completely while they remain
+            # two different physical cards. Deduplicate table OCR by identity only.
+            identity_matches = [
+                index for index, old in enumerate(merged_results)
+                if old.zone == "table"
+                and old.rank == table_item.rank
+                and old.suit == table_item.suit
+            ]
+            match_index = (
+                max(identity_matches, key=lambda index: merged_results[index].confidence)
+                if identity_matches else None
+            )
             if match_index is None:
                 # A visible index on a covered card can sit inside the front
                 # card's contour. Keep it unless it is clearly the same object.
@@ -2282,8 +2294,7 @@ class ScreenCardDetector:
         table_index_diagnostics["added_to_overlay"] = table_added
         table_index_diagnostics["replaced_full_card"] = table_replaced
         table_index_diagnostics["duplicates_suppressed"] = table_duplicates
-        table_index_diagnostics["merge_identity"] = "rank_suit_or_bbox_iou_0.42"
-        table_index_diagnostics["merge_identity"] = "rank_suit"
+        table_index_diagnostics["merge_identity"] = "rank_suit_only"
         fan_diagnostics["accepted"] = fan_added + fan_replaced
         fan_diagnostics["added_to_overlay"] = fan_added
         fan_diagnostics["replaced_weaker_or_mismatched"] = fan_replaced

@@ -490,6 +490,51 @@ class GlyphTemplateBank:
             confidence *= 0.72
         return best_label, confidence, distances
 
+    def _classify_rank_shape(
+        self, image: np.ndarray | None
+    ) -> tuple[str, float, dict[str, float]]:
+        """Use contour topology to disambiguate rank letters from similar digits."""
+        if image is None or getattr(image, "size", 0) == 0:
+            return "?", 0.0, {}
+        candidate = self._largest_shape_contour(image)
+        if candidate is None:
+            return "?", 0.0, {}
+
+        # Only rank classes that commonly collide in the small/partly covered
+        # corner print are compared. Keep the template bank deliberately small.
+        labels = ("6", "9", "10", "J", "Q", "K", "A")
+        distances: dict[str, float] = {}
+        for label in labels:
+            templates = self.rank_shape_contours.get(label, [])
+            if not templates:
+                continue
+            values: list[float] = []
+            for template in templates[:20]:
+                try:
+                    value = float(cv2.matchShapes(
+                        candidate, template, cv2.CONTOURS_MATCH_I1, 0.0
+                    ))
+                except cv2.error:
+                    continue
+                if np.isfinite(value):
+                    values.append(value)
+            if values:
+                distances[label] = float(np.mean(sorted(values)[:5]))
+
+        ranked = sorted(distances.items(), key=lambda item: item[1])
+        if not ranked:
+            return "?", 0.0, distances
+        best_label, best_distance = ranked[0]
+        second_distance = ranked[1][1] if len(ranked) > 1 else best_distance + 1.0
+        margin = max(0.0, second_distance - best_distance)
+        confidence = max(
+            0.0,
+            min(0.99, 0.72 + min(0.25, margin * 2.5) - min(0.22, best_distance * 0.14)),
+        )
+        if best_distance > 0.90 or margin < 0.025:
+            confidence *= 0.70
+        return best_label, confidence, distances
+
     def classify_features(
         self,
         features: list[np.ndarray | None],
@@ -535,7 +580,10 @@ class GlyphTemplateBank:
                     self.rank_labels, class_scores[row]
                 )
                 results[index][0] = hog_result
-                if use_rank_shape and rank_images is not None:
+                if (
+                    use_rank_shape and rank_images is not None
+                    and hog_result[0] in {"6", "9", "J", "Q", "K", "A", "10"}
+                ):
                     shape_label, shape_confidence, _shape_distances = self._classify_rank_shape(
                         rank_images[index]
                     )
