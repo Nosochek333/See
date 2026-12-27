@@ -110,10 +110,6 @@ class CaptureWorker(threading.Thread):
         self._analyze_accepts_executor = self._accepts_executor(self._analyze)
         self._extract_accepts_executor = self._accepts_executor(self._extract)
         self._recognize_accepts_executor = self._accepts_executor(self._recognize)
-        self.recognition_interval = max(
-            0.05,
-            min(1.0, int(getattr(config, "recognition_interval_ms", 200) or 200) / 1000.0),
-        )
         self._recognition_queue: queue.Queue[CapturedFrame] = queue.Queue(maxsize=1)
         self._recognition_results: queue.Queue = queue.Queue(maxsize=1)
         self._recognition_busy = threading.Event()
@@ -519,13 +515,11 @@ class CaptureWorker(threading.Thread):
         latest_full_sequence = -1
         latest_full_ms = 0.0
         latest_full_fps = 0.0
-        last_full_started: float | None = None
         tracker_ready = False
 
         logger.info(
-            "Контурное сопровождение активно; обновление кадров непрерывное, "
-            "полное распознавание — до %.1f раз/с",
-            1.0 / self.recognition_interval,
+            "Контурное сопровождение активно; полный анализ запускается "
+            "сразу после освобождения распознавателя"
         )
         while not self.stop_event.is_set():
             item = self._take(self._frame_queue)
@@ -573,31 +567,12 @@ class CaptureWorker(threading.Thread):
                         item.shot.bgr, detections
                     )
 
-                now = time.monotonic()
-                elapsed_since_full = (
-                    float("inf") if last_full_started is None
-                    else now - last_full_started
-                )
-                urgent = bool(
-                    tracking_stats.get("scene_changed")
-                    or tracking_stats.get("lost_cards", 0) > 0
-                )
-                due = (
-                    last_full_started is None
-                    or elapsed_since_full >= self.recognition_interval
-                    or urgent
-                )
-                allowed = (
-                    last_full_started is None
-                    or elapsed_since_full >= self.recognition_interval
-                )
-                if due and allowed and not self._recognition_busy.is_set():
+                # Keep only the newest frame while OCR is busy. As soon as
+                # the previous full pass is consumed, submit the current frame.
+                # No fixed FPS cap and no scene-change/lost-track trigger.
+                if not self._recognition_busy.is_set():
                     self._recognition_busy.set()
-                    last_full_started = now
-                    try:
-                        self._recognition_queue.put_nowait(item)
-                    except queue.Full:
-                        self._recognition_busy.clear()
+                    self._offer_latest(self._recognition_queue, item, "recognition")
 
                 finished = time.perf_counter()
                 tracking_ms = (finished - started) * 1000.0
@@ -612,7 +587,6 @@ class CaptureWorker(threading.Thread):
                     "tracking_fps": round(tracking_fps, 2),
                     "full_recognition_fps": round(latest_full_fps, 2),
                     "recognition_fps": round(latest_full_fps, 2),
-                    "full_recognition_interval_ms": round(self.recognition_interval * 1000.0, 1),
                     "last_full_recognition_ms": round(latest_full_ms, 2),
                     "last_full_recognition_sequence": latest_full_sequence,
                     "recognition_busy": self._recognition_busy.is_set(),
@@ -820,8 +794,7 @@ class CaptureWorker(threading.Thread):
             ))
             logger.info(
                 "Гибридный режим: контуры обновляются на каждом кадре; "
-                "полное распознавание не чаще %.1f раз/с; OCR-пул=%d",
-                1.0 / self.recognition_interval,
+                "полный анализ работает непрерывно без ограничения частоты; OCR-пул=%d",
                 self.recognition_workers,
             )
         elif self._staged:

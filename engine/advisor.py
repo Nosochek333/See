@@ -153,12 +153,19 @@ def extract_vision_observation(result, templates=None) -> VisionObservation:
         bbox = tuple(int(value) for value in detection.bbox)
         anchor = detection.anchor
         item = CardObservation(card, confidence, bbox, anchor)
-        if anchor is not None and float(anchor[1]) >= height * 0.66:
+        zone = str(getattr(detection, "zone", "unknown") or "unknown")
+        if zone == "hand":
             hand_candidates.append(item)
-        elif anchor is None:
-            centre_y = (bbox[1] + bbox[3]) * 0.5
-            if height * 0.20 <= centre_y <= height * 0.68:
-                table_candidates.append(item)
+        elif zone == "table":
+            table_candidates.append(item)
+        elif zone == "unknown":
+            # Backward compatibility for integrations without zone metadata.
+            if anchor is not None and float(anchor[1]) >= height * 0.66:
+                hand_candidates.append(item)
+            elif anchor is None:
+                centre_y = (bbox[1] + bbox[3]) * 0.5
+                if height * 0.20 <= centre_y <= height * 0.68:
+                    table_candidates.append(item)
 
     def unique_best(items: Iterable[CardObservation]) -> list[CardObservation]:
         best: dict[Card, CardObservation] = {}
@@ -170,7 +177,7 @@ def extract_vision_observation(result, templates=None) -> VisionObservation:
             item.anchor[0] if item.anchor is not None else (item.bbox[0] + item.bbox[2]) / 2
         ))
 
-    observation.hand = unique_best(hand_candidates)
+    observation.hand = unique_best(hand_candidates)[:6]
     observation.table = unique_best(table_candidates)
 
     diagnostics = getattr(result, "diagnostics", {}) or {}
@@ -194,6 +201,10 @@ def extract_vision_observation(result, templates=None) -> VisionObservation:
         observation.warnings.append("Число карт соперника не распознано — проверьте его в панели.")
     if not observation.hand:
         observation.warnings.append("Карты руки пока не распознаны.")
+    elif len(observation.hand) < 6:
+        observation.warnings.append(
+            f"В руке распознано {len(observation.hand)} из 6 карт. Проверьте веер перед расчётом хода."
+        )
     elif any(item.confidence < 0.72 for item in observation.hand):
         observation.warnings.append(
             "Есть карты с низкой уверенностью. Проверьте достоинство и масть каждой карты."

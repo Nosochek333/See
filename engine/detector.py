@@ -25,6 +25,8 @@ class CardDetection:
     # Centre of the exposed rank/suit index; full-card geometry may extend
     # well below it when the hand is heavily overlapped.
     anchor: tuple[float, float] | None = None
+    # Explicit visual zone: hand, table, or unknown.
+    zone: str = "unknown"
 
 
 @dataclass(slots=True)
@@ -111,16 +113,16 @@ class ScreenCardDetector:
                 "tracking_reset": True,
             }
 
-        delta = cv2.absdiff(previous, gray)
-        changed_ratio = float(np.count_nonzero(delta > 24)) / float(max(1, delta.size))
+        # No full-frame scene-difference scan here: optical flow only follows
+        # known card geometry. Full recognition runs continuously in the worker.
         self._tracking_gray = gray
         self._tracking_scale = scale
 
         if not detections:
             return [], {
                 "tracked_cards": 0, "lost_cards": 0,
-                "scene_changed": changed_ratio >= 0.006,
-                "scene_change_ratio": round(changed_ratio, 6),
+                "scene_changed": False,
+                "scene_change_ratio": 0.0,
             }
 
         all_points: list[list[float]] = []
@@ -182,11 +184,10 @@ class ScreenCardDetector:
                     )
 
             if displacement is None:
-                if changed_ratio <= 0.0025:
-                    dx = dy = 0.0
-                else:
-                    lost_count += 1
-                    continue
+                # A missing flow point is not proof that the card vanished.
+                # Keep the last box until the next continuous full analysis.
+                dx = dy = 0.0
+                lost_count += 1
             else:
                 dx = float(displacement[0]) / scale
                 dy = float(displacement[1]) / scale
@@ -215,20 +216,22 @@ class ScreenCardDetector:
                 quad=quad,
                 bbox=bbox,
                 anchor=anchor,
+                zone=detection.zone,
             ))
             tracked_count += 1
 
         return updated, {
             "tracked_cards": tracked_count,
             "lost_cards": lost_count,
-            "scene_changed": changed_ratio >= 0.006 or lost_count > 0,
-            "scene_change_ratio": round(changed_ratio, 6),
+            "scene_changed": False,
+            "scene_change_ratio": 0.0,
         }
 
 
     @staticmethod
     def _select_non_conflicting_pairs(
-        options: list[dict[str, Any]], *, max_states: int = 4096
+        options: list[dict[str, Any]], *, max_states: int = 4096,
+        max_pairs: int | None = None,
     ) -> list[dict[str, Any]]:
         """Choose a globally compatible set of rank/suit pairs.
 
@@ -250,6 +253,8 @@ class ScreenCardDetector:
             score = float(option["score"])
             for used_mask, (total_score, chosen) in states.items():
                 if used_mask & pair_mask:
+                    continue
+                if max_pairs is not None and len(chosen) >= max_pairs:
                     continue
                 new_mask = used_mask | pair_mask
                 new_value = (total_score + score, chosen + (option_index,))
@@ -766,6 +771,7 @@ class ScreenCardDetector:
         height, width = frame.shape[:2]
         empty_diag = {
             "enabled": bool(table_bounds), "components": 0, "pair_candidates": 0,
+            "expected_hand_cards": 6, "missing_hand_cards": 6,
             "rank_role_components": 0, "suit_role_components": 0,
             "dual_role_components": 0, "rotation_retries": 0,
             "accepted": 0, "rejected": 0, "candidates": [],
@@ -1446,7 +1452,11 @@ class ScreenCardDetector:
             })
 
         pair_options.sort(key=lambda item: item["score"], reverse=True)
-        selected_pair_options = self._select_non_conflicting_pairs(pair_options)
+        # The target game deals six cards to the player. Keep only the best
+        # six globally compatible rank/suit pairs, not every alternate guess.
+        selected_pair_options = self._select_non_conflicting_pairs(
+            pair_options, max_pairs=6
+        )
         fan_detections: list[CardDetection] = []
         pair_reports: list[dict[str, Any]] = []
         rejected_pairs = 0
@@ -1564,6 +1574,7 @@ class ScreenCardDetector:
                 quad=card_quad_tuple,
                 bbox=card_bbox,
                 anchor=anchor,
+                zone="hand",
             ))
             # Green = reconstructed card footprint; cyan = observed index strip.
             cv2.polylines(
@@ -1603,6 +1614,9 @@ class ScreenCardDetector:
             "selected_pairs": len(selected_pair_options),
             "matching_strategy": "maximum_weight_conflict_free",
             "accepted": len(fan_detections),
+            "expected_hand_cards": 6,
+            "missing_hand_cards": max(0, 6 - len(fan_detections)),
+            "hand_complete": len(fan_detections) >= 6,
             "rejected": rejected_pairs,
             "components_debug": [
                 {
@@ -1796,6 +1810,11 @@ class ScreenCardDetector:
                 suit_confidence=recognized.suit_confidence,
                 quad=tuple((int(x), int(y)) for x, y in candidate["quad"]),
                 bbox=bbox,
+                zone=(
+                    "table"
+                    if frame.shape[0] * 0.18 <= (bbox[1] + bbox[3]) * 0.5 <= frame.shape[0] * 0.72
+                    else "unknown"
+                ),
             )
 
         return detection, {
@@ -2033,6 +2052,7 @@ class ScreenCardDetector:
                         quad=old.quad,
                         bbox=old.bbox,
                         anchor=fan_item.anchor,
+                        zone="hand",
                     )
                     fan_replaced += 1
                     fan_item_status = "replaced_weaker_full_card"
@@ -2104,6 +2124,11 @@ class ScreenCardDetector:
         }
         merged_results.sort(key=lambda item: (item.bbox[0], item.bbox[1]))
         diagnostics["detections"] = len(merged_results)
+        diagnostics["zones"] = {
+            "hand": sum(item.zone == "hand" for item in merged_results),
+            "table": sum(item.zone == "table" for item in merged_results),
+            "unknown": sum(item.zone == "unknown" for item in merged_results),
+        }
         return merged_results, diagnostics, debug_masks
 
     def analyze(
