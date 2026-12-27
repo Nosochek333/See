@@ -897,6 +897,7 @@ class ScreenCardDetector:
         )
         scale = max(0.5, min(width / 1919.0, height / 1079.0))
 
+        all_debug_components: list[dict[str, Any]] = []
         for family_name, family_mask_bool, allowed_suits in families:
             family_mask = family_mask_bool.astype(np.uint8) * 255
             family_mask = cv2.morphologyEx(
@@ -941,7 +942,9 @@ class ScreenCardDetector:
                     "suit_angle": suit_best[2],
                     "rank_scores": rank_options,
                     "suit_scores": suit_options,
+                    "family": family_name,
                 })
+                all_debug_components.append(components[-1])
 
             for rank_component in components:
                 if rank_component["rank_confidence"] < 0.68:
@@ -993,11 +996,11 @@ class ScreenCardDetector:
                 {
                     "bbox": list(item["bbox"]),
                     "area": item["area"],
+                    "family": item["family"],
                     "rank_scores": item["rank_scores"],
                     "suit_scores": item["suit_scores"],
                 }
-                for family_components in [components]
-                for item in family_components
+                for item in all_debug_components
             ]
             return empty, debug
 
