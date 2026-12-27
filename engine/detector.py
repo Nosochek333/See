@@ -914,6 +914,23 @@ class ScreenCardDetector:
             "red": cv2.morphologyEx(cv2.bitwise_and(red_raw, paper), cv2.MORPH_CLOSE, close_kernel),
             "black": cv2.morphologyEx(cv2.bitwise_and(black_raw, paper), cv2.MORPH_CLOSE, close_kernel),
         }
+        # Long card-border segments can touch a thin J or the top stroke of a
+        # ten and turn the glyph into one oversized contour. Remove only long
+        # straight lines; ordinary rank/suit strokes are much shorter.
+        horizontal_length = max(40, int(round(roi_w * 0.035)))
+        vertical_length = max(40, int(round(roi_h * 0.16)))
+        horizontal_kernel = cv2.getStructuringElement(
+            cv2.MORPH_RECT, (horizontal_length, 1)
+        )
+        vertical_kernel = cv2.getStructuringElement(
+            cv2.MORPH_RECT, (1, vertical_length)
+        )
+        for color_name, mask in list(color_masks.items()):
+            horizontal_lines = cv2.morphologyEx(mask, cv2.MORPH_OPEN, horizontal_kernel)
+            vertical_lines = cv2.morphologyEx(mask, cv2.MORPH_OPEN, vertical_kernel)
+            long_lines = cv2.bitwise_or(horizontal_lines, vertical_lines)
+            color_masks[color_name] = cv2.subtract(mask, long_lines)
+
         debug_prefix = "fan" if search_zone == "hand" else "table_index"
         debug_masks: dict[str, np.ndarray] = {
             f"{debug_prefix}_paper": paper,
@@ -1429,6 +1446,33 @@ class ScreenCardDetector:
         for pair_index, pair in enumerate(geometric_pairs):
             pair_predictions.append({**pair, **best_predictions[pair_index]})
 
+        # Expose an independent contour vote in diagnostics for the uncertain
+        # symbols that have the greatest impact on last-card recognition.
+        for pair in pair_predictions:
+            rank_conf = pair["rank_result"][1]
+            suit_conf = pair["suit_result"][1]
+            if rank_conf < 0.78:
+                rank_component = raw_components[pair["rank_index"]]
+                shape_rank, shape_rank_conf, rank_distances = templates._classify_rank_shape(
+                    rank_component["crop"]
+                )
+                pair["rank_shape"] = shape_rank
+                pair["rank_shape_confidence"] = round(float(shape_rank_conf), 4)
+                pair["rank_shape_distances"] = {
+                    key: round(float(value), 4) for key, value in rank_distances.items()
+                }
+            if suit_conf < 0.72:
+                suit_component = raw_components[pair["suit_index"]]
+                shape_suit, shape_suit_conf, suit_distances = templates._classify_suit_shape(
+                    suit_component["crop"],
+                    allowed=({"H", "D"} if suit_component["color"] == "red" else {"S", "C"}),
+                )
+                pair["suit_shape"] = shape_suit
+                pair["suit_shape_confidence"] = round(float(shape_suit_conf), 4)
+                pair["suit_shape_distances"] = {
+                    key: round(float(value), 4) for key, value in suit_distances.items()
+                }
+
         # The best of raw, centre-derived and baseline-derived views is the
         # starting point. For low-confidence glyphs, refine it in a narrow
         # +/-8 degree neighbourhood. Only the uncertain role is re-evaluated.
@@ -1492,10 +1536,10 @@ class ScreenCardDetector:
                 raw_rank = templates.classify_rank(rank_component["crop"])
                 best_rank, best_confidence = pair["rank_result"]
                 if (
-                    raw_rank[0] in {"J", "Q", "K", "A"}
-                    and raw_rank[1] >= 0.54
-                    and best_rank != raw_rank[0]
-                    and best_confidence - raw_rank[1] <= 0.10
+                    raw_rank[0] == "Q"
+                    and raw_rank[1] >= 0.53
+                    and best_rank != "Q"
+                    and best_confidence - raw_rank[1] <= 0.08
                 ):
                     pair["rank_result"] = raw_rank
                     pair["rank_angle"] = 0.0
@@ -1761,8 +1805,14 @@ class ScreenCardDetector:
                     "suit_bbox": list(raw_components[item["suit_index"]]["bbox"]),
                     "rank": item["rank_result"][0],
                     "rank_confidence": round(float(item["rank_result"][1]), 4),
+                    "rank_shape": item.get("rank_shape"),
+                    "rank_shape_confidence": item.get("rank_shape_confidence"),
+                    "rank_shape_distances": item.get("rank_shape_distances"),
                     "suit": item["suit_result"][0],
                     "suit_confidence": round(float(item["suit_result"][1]), 4),
+                    "suit_shape": item.get("suit_shape"),
+                    "suit_shape_confidence": item.get("suit_shape_confidence"),
+                    "suit_shape_distances": item.get("suit_shape_distances"),
                     "center_angle_degrees": round(float(item["center_angle_degrees"]), 2),
                     "baseline_angle_degrees": round(float(item["angle_degrees"]), 2),
                     "deskew_angle_degrees": round(float(item["deskew_angle_degrees"]), 2),

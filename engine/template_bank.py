@@ -597,7 +597,7 @@ class GlyphTemplateBank:
                     # (notably 9/J and 6/9) when its contour match is decisive.
                     if (
                         shape_label != "?"
-                        and shape_confidence >= 0.84
+                        and shape_confidence >= 0.74
                         and shape_label != hog_result[0]
                     ):
                         results[index][0] = (shape_label, shape_confidence)
@@ -617,16 +617,16 @@ class GlyphTemplateBank:
                     self.suit_labels, class_scores[row], allowed=allowed_suits[index]
                 )
                 results[index][1] = hog_result
-                if use_shape and suit_images is not None and hog_result[1] < 0.78:
+                if use_shape and suit_images is not None and hog_result[1] < 0.94:
                     shape_label, shape_confidence, _shape_distances = self._classify_suit_shape(
                         suit_images[index], allowed=allowed_suits[index]
                     )
-                    # Shape is a second opinion only for an uncertain HOG result.
-                    # Never overrule a stable template match on its own.
+                    # Colour-family gating is already applied; contour shape
+                    # resolves the heart/diamond and spade/club ambiguity.
                     if (
                         shape_label != "?"
-                        and shape_confidence >= 0.84
-                        and shape_confidence >= hog_result[1] + 0.12
+                        and shape_confidence >= 0.76
+                        and shape_confidence >= hog_result[1] + 0.025
                     ):
                         results[index][1] = (shape_label, shape_confidence)
 
