@@ -10,6 +10,7 @@ from engine.advisor import (
     CardObservation,
     DurakAdvisorController,
     VisionObservation,
+    detect_durak_click_turn_state,
     detect_opponent_card_count,
     extract_vision_observation,
     observation_card,
@@ -57,6 +58,45 @@ class AdvisorMappingTests(unittest.TestCase):
         self.assertEqual(observation.trump_suit, "к")
         self.assertEqual(observation.trump_rank, "к")
         self.assertEqual(observation.frame_sequence, 15)
+
+    def test_extracts_flat_bottom_hand_and_durak_click_turn_marker(self):
+        class Detection:
+            def __init__(self, rank, suit, bbox):
+                self.rank = rank
+                self.suit = suit
+                self.confidence = 0.95
+                self.bbox = bbox
+                self.anchor = None
+
+        frame = __import__("numpy").zeros((922, 1646, 3), dtype="uint8")
+        cv2.putText(
+            frame, "Your turn!", (780, 560),
+            cv2.FONT_HERSHEY_SIMPLEX, 0.8, (70, 220, 85), 2,
+        )
+        result = SimpleNamespace(
+            frame=frame,
+            frame_sequence=16,
+            detections=[
+                Detection("K", "H", (608, 786, 676, 882)),
+                Detection("7", "C", (785, 375, 853, 471)),
+            ],
+            diagnostics={},
+        )
+        observation = extract_vision_observation(result)
+        self.assertEqual(observation.game_turn, "your_turn")
+        self.assertGreater(observation.game_turn_confidence, 0.55)
+        self.assertEqual([item.card for item in observation.hand], [Card("к", "ч")])
+        self.assertEqual([item.card for item in observation.table], [Card("7", "к")])
+
+    def test_reads_red_defend_marker(self):
+        frame = __import__("numpy").zeros((922, 1646, 3), dtype="uint8")
+        cv2.putText(
+            frame, "Defend!", (780, 560),
+            cv2.FONT_HERSHEY_SIMPLEX, 0.8, (40, 45, 235), 2,
+        )
+        turn, confidence = detect_durak_click_turn_state(frame)
+        self.assertEqual(turn, "defend")
+        self.assertGreater(confidence, 0.55)
 
 
 class AdvisorStateTests(unittest.TestCase):
@@ -162,6 +202,10 @@ class ScreenshotCalibrationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.bank = GlyphTemplateBank()
 
+    @unittest.skipUnless(
+        (Path(__file__).resolve().parents[1] / "screenshots" / "3.jpg").is_file(),
+        "legacy Yandex screenshot fixture is not present",
+    )
     def test_calibrates_opponent_counter_glyph_components(self):
         image_path = Path(__file__).resolve().parents[1] / "screenshots" / "3.jpg"
         frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
@@ -197,6 +241,10 @@ class ScreenshotCalibrationTests(unittest.TestCase):
             rank, confidence = self.bank.classify_rank(view)
             print("SCREEN_3_COUNTER_WHOLE", angle, rank, round(float(confidence), 3))
 
+    @unittest.skipUnless(
+        (Path(__file__).resolve().parents[1] / "screenshots" / "3.jpg").is_file(),
+        "legacy Yandex screenshot fixture is not present",
+    )
     def test_reads_opponent_count_from_uploaded_screen_3(self):
         image_path = Path(__file__).resolve().parents[1] / "screenshots" / "3.jpg"
         frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
