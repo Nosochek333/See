@@ -1125,13 +1125,42 @@ class ScreenCardDetector:
 
         classification_started = time.perf_counter()
         templates = self.recognizer.templates
-        pair_inputs: list[np.ndarray] = []
-        pair_roles: list[str] = []
-        pair_allowed_suits: list[set[str] | None] = []
-        pair_views: list[tuple[int, float]] = []
+        # A component can participate in several geometric hypotheses. The
+        # exact same crop/role/angle was previously rotated and HOG-classified
+        # once per hypothesis. Cache each unique view once and fan its result
+        # back out to every hypothesis; no angles, candidates or thresholds
+        # are removed, so recognition decisions remain unchanged.
+        unique_feature_jobs: dict[
+            tuple[int, str, float],
+            tuple[np.ndarray, str, set[str] | None],
+        ] = {}
+        pair_feature_refs: list[
+            tuple[int, float, str, tuple[int, str, float]]
+        ] = []
+
+        def add_feature_job(
+            component_index: int,
+            role: str,
+            view_angle: float,
+            component: dict[str, Any],
+        ) -> tuple[int, str, float]:
+            key = (component_index, role, view_angle)
+            if key not in unique_feature_jobs:
+                allowed = (
+                    {"H", "D"} if component["color"] == "red" else {"S", "C"}
+                ) if role == "suit" else None
+                unique_feature_jobs[key] = (
+                    self._rotate_glyph(component["crop"], view_angle),
+                    role,
+                    allowed,
+                )
+            return key
+
         for pair_index, pair in enumerate(geometric_pairs):
-            rank_component = raw_components[pair["rank_index"]]
-            suit_component = raw_components[pair["suit_index"]]
+            rank_index = pair["rank_index"]
+            suit_index = pair["suit_index"]
+            rank_component = raw_components[rank_index]
+            suit_component = raw_components[suit_index]
             # Keep the raw crop as a fallback and test both independent angle
             # estimators. This protects symbols whose font silhouette shifts
             # the connected-component centre or bottom edge away from baseline.
@@ -1142,22 +1171,30 @@ class ScreenCardDetector:
                 if not any(abs(normalized_view - old) < 2.0 for old in unique_views):
                     unique_views.append(normalized_view)
             for view_angle in unique_views:
-                pair_inputs.append(self._rotate_glyph(rank_component["crop"], view_angle))
-                pair_roles.append("rank")
-                pair_allowed_suits.append(None)
-                pair_views.append((pair_index, view_angle))
-
-                pair_inputs.append(self._rotate_glyph(suit_component["crop"], view_angle))
-                pair_roles.append("suit")
-                pair_allowed_suits.append(
-                    {"H", "D"} if suit_component["color"] == "red" else {"S", "C"}
+                rank_key = add_feature_job(
+                    rank_index, "rank", view_angle, rank_component
                 )
-                pair_views.append((pair_index, view_angle))
+                suit_key = add_feature_job(
+                    suit_index, "suit", view_angle, suit_component
+                )
+                pair_feature_refs.append(
+                    (pair_index, view_angle, "rank", rank_key)
+                )
+                pair_feature_refs.append(
+                    (pair_index, view_angle, "suit", suit_key)
+                )
 
+        feature_keys = list(unique_feature_jobs)
+        pair_inputs = [unique_feature_jobs[key][0] for key in feature_keys]
+        pair_roles = [unique_feature_jobs[key][1] for key in feature_keys]
+        pair_allowed_suits = [
+            unique_feature_jobs[key][2] for key in feature_keys
+        ]
         pair_features = templates.extract_features(pair_inputs, executor=executor)
-        pair_classifications = templates.classify_features(
+        unique_classifications = templates.classify_features(
             pair_features, pair_roles, pair_allowed_suits
         )
+        classification_by_key = dict(zip(feature_keys, unique_classifications))
         best_predictions: list[dict[str, Any]] = [
             {
                 "rank_result": ("?", 0.0),
@@ -1167,9 +1204,8 @@ class ScreenCardDetector:
             }
             for _ in geometric_pairs
         ]
-        for (pair_index, view_angle), role, classification in zip(
-            pair_views, pair_roles, pair_classifications
-        ):
+        for pair_index, view_angle, role, feature_key in pair_feature_refs:
+            classification = classification_by_key[feature_key]
             result = classification[0] if role == "rank" else classification[1]
             current = best_predictions[pair_index]
             result_key = "rank_result" if role == "rank" else "suit_result"
@@ -1199,31 +1235,49 @@ class ScreenCardDetector:
                 )
 
         if rotation_jobs:
-            retry_crops: list[np.ndarray] = []
-            retry_roles: list[str] = []
-            retry_allowed: list[set[str] | None] = []
+            # Rotation refinements can also be repeated when a glyph belongs to
+            # multiple candidate pairs. Reuse each unique component/role/angle.
+            retry_jobs: dict[
+                tuple[int, str, float],
+                tuple[np.ndarray, str, set[str] | None],
+            ] = {}
+            retry_refs: list[
+                tuple[int, str, float, tuple[int, str, float]]
+            ] = []
             for pair_index, role, adjusted_angle in rotation_jobs:
                 pair = pair_predictions[pair_index]
                 component_index = (
                     pair["rank_index"] if role == "rank" else pair["suit_index"]
                 )
                 component = raw_components[component_index]
-                retry_crops.append(
-                    self._rotate_glyph(component["crop"], adjusted_angle)
-                )
-                retry_roles.append(role)
-                retry_allowed.append(
-                    {"H", "D"} if role == "suit" and component["color"] == "red"
-                    else {"S", "C"} if role == "suit"
-                    else None
-                )
+                key = (component_index, role, adjusted_angle)
+                if key not in retry_jobs:
+                    allowed = (
+                        {"H", "D"} if role == "suit" and component["color"] == "red"
+                        else {"S", "C"} if role == "suit"
+                        else None
+                    )
+                    retry_jobs[key] = (
+                        self._rotate_glyph(component["crop"], adjusted_angle),
+                        role,
+                        allowed,
+                    )
+                retry_refs.append((pair_index, role, adjusted_angle, key))
+
+            retry_keys = list(retry_jobs)
+            retry_crops = [retry_jobs[key][0] for key in retry_keys]
+            retry_roles = [retry_jobs[key][1] for key in retry_keys]
+            retry_allowed = [retry_jobs[key][2] for key in retry_keys]
             retry_features = templates.extract_features(
                 retry_crops, executor=executor
             )
-            retry_results = templates.classify_features(
+            retry_classifications = templates.classify_features(
                 retry_features, retry_roles, retry_allowed
             )
-            for (pair_index, role, adjusted_angle), result in zip(rotation_jobs, retry_results):
+            retry_results_by_key = dict(zip(retry_keys, retry_classifications))
+
+            for pair_index, role, adjusted_angle, feature_key in retry_refs:
+                result = retry_results_by_key[feature_key]
                 pair = pair_predictions[pair_index]
                 current_key = "rank_result" if role == "rank" else "suit_result"
                 angle_key = "rank_angle" if role == "rank" else "suit_angle"
@@ -1237,10 +1291,15 @@ class ScreenCardDetector:
         # aligned to the screen crop. Small deskew rotations can distort the
         # open tail of Q and make HOG prefer K by only a few confidence points.
         # Keep the raw Q prediction when that narrow margin is not decisive.
+        raw_prefix_rank_cache: dict[int, tuple[str, float]] = {}
         for pair in pair_predictions:
-            rank_component = raw_components[pair["rank_index"]]
+            rank_index = pair["rank_index"]
+            rank_component = raw_components[rank_index]
             if rank_component.get("fragment_kind") == "top_left_prefix":
-                raw_rank = templates.classify_rank(rank_component["crop"])
+                raw_rank = raw_prefix_rank_cache.get(rank_index)
+                if raw_rank is None:
+                    raw_rank = templates.classify_rank(rank_component["crop"])
+                    raw_prefix_rank_cache[rank_index] = raw_rank
                 best_rank, best_confidence = pair["rank_result"]
                 if (
                     raw_rank[0] == "Q"
