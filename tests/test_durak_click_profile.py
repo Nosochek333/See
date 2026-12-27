@@ -4,9 +4,8 @@ import unittest
 from pathlib import Path
 
 import cv2
-import numpy as np
 
-from engine.card_recognizer import CardRecognizer, warp_card
+from engine.card_recognizer import CardRecognizer
 from engine.config import VisionConfig
 from engine.detector import ScreenCardDetector
 from engine.game_ui import detect_game_ui_state
@@ -60,40 +59,6 @@ class DurakClickProfileTests(unittest.TestCase):
         defending_frame, defending, defending_diag = self._analyze("screenshot-2026-12-27-22-52-33.png")
         your_turn_frame, your_turn, your_turn_diag = self._analyze("screenshot-2026-12-27-22-52-47.png")
 
-        for label, frame, diagnostics in (
-            ("opening", opening_frame, opening_diag),
-            ("defending", defending_frame, defending_diag),
-            ("your_turn", your_turn_frame, your_turn_diag),
-        ):
-            reports = []
-            for candidate in diagnostics.get("candidates", []):
-                quad = np.asarray(candidate.get("quad", []), dtype=np.float32)
-                if quad.shape != (4, 2):
-                    continue
-                warped = warp_card(frame, quad)
-                if warped is None:
-                    continue
-                variants = []
-                for x1, x2, y1, y2 in (
-                    (8, 192, 40, 145),
-                    (15, 185, 35, 125),
-                    (20, 180, 35, 115),
-                    (20, 180, 45, 130),
-                    (5, 195, 25, 115),
-                    (25, 175, 30, 120),
-                    (15, 185, 55, 135),
-                    (25, 175, 35, 105),
-                ):
-                    crop = warped[y1:y2, x1:x2]
-                    rank, confidence = self.templates.classify_rank(crop)
-                    variants.append((f"{x1}:{x2},{y1}:{y2}", rank, round(float(confidence), 3)))
-                reports.append({
-                    "bbox": candidate.get("bbox"),
-                    "detector": (candidate.get("recognized_rank"), candidate.get("recognized_suit")),
-                    "central_variants": variants,
-                })
-            print("DURAK_CLICK_RANK_CROP_DIAGNOSTICS", label, reports)
-
         def hand_cards(items):
             return {f"{item.rank}{item.suit}" for item in items if item.zone == "hand"}
 
@@ -123,6 +88,21 @@ class DurakClickProfileTests(unittest.TestCase):
         for diagnostics in (opening_diag, defending_diag, your_turn_diag):
             self.assertTrue(diagnostics["fan_index"]["enabled"])
             self.assertEqual(diagnostics["fan_index"]["index_edge_background"], "dark_canvas")
+
+    def test_durak_click_exposed_trump_is_read_from_dark_deck(self):
+        detector = ScreenCardDetector(self.recognizer, VisionConfig())
+        for name in (
+            "new.png",
+            "screenshot-2026-12-27-22-52-33.png",
+            "screenshot-2026-12-27-22-52-47.png",
+        ):
+            with self.subTest(screenshot=name):
+                diagnostics, _debug = detector._detect_trump_suit(self._read(name))
+                self.assertTrue(diagnostics["detected"], diagnostics)
+                self.assertEqual(diagnostics["rank"], "7", diagnostics)
+                self.assertEqual(diagnostics["suit"], "H", diagnostics)
+                self.assertGreaterEqual(diagnostics["rank_confidence"], 0.68)
+                self.assertGreaterEqual(diagnostics["suit_confidence"], 0.60)
 
     def test_status_prompt_selects_attacker_when_position_is_initialized(self):
         from engine.advisor import (

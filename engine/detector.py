@@ -693,7 +693,10 @@ class ScreenCardDetector:
             candidates.append((score, (x, y, x + box_width, y + box_height)))
 
         if not candidates:
-            return diag, {"trump_deck_search": blue}
+            durak_diag, durak_debug = self._detect_durak_click_exposed_trump(frame)
+            if durak_diag.get("detected"):
+                return durak_diag, durak_debug
+            return diag, {"trump_deck_search": blue, **durak_debug}
 
         candidates.sort(key=lambda item: item[0], reverse=True)
         deck_bbox = candidates[0][1]
@@ -841,6 +844,160 @@ class ScreenCardDetector:
             "trump_suit_crop": crop.copy(),
             "trump_rank_crop": rank_crop.copy(),
         }
+
+    def _detect_durak_click_exposed_trump(
+        self, frame: np.ndarray
+    ) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+        """Read the sideways face-up trump card beside Durak.click's black deck."""
+        height, width = frame.shape[:2]
+        empty = {
+            "detected": False, "suit": None, "rank": None,
+            "confidence": 0.0, "rank_confidence": 0.0,
+            "suit_confidence": 0.0, "status": "durak_click_trump_not_clear",
+            "profile": "durak_click", "deck_back_bbox": None,
+            "symbol_bbox": None, "rank_symbol_bbox": None,
+            "rotation_degrees": None,
+        }
+        if height < 80 or width < 80:
+            empty["status"] = "frame_too_small"
+            return empty, {}
+
+        x1, x2 = int(width * 0.034), int(width * 0.080)
+        y1, y2 = int(height * 0.205), int(height * 0.310)
+        crop = frame[y1:y2, x1:x2]
+        if crop.size == 0:
+            return empty, {}
+
+        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        hue, saturation, value = cv2.split(hsv)
+        paper = (value >= 150) & (saturation <= 155)
+        paper_ratio = float(paper.mean())
+        if paper_ratio < 0.12:
+            empty["status"] = "durak_click_trump_face_missing"
+            empty["paper_ratio"] = round(paper_ratio, 4)
+            return empty, {"trump_durak_click_paper": paper.astype(np.uint8) * 255}
+
+        red_ink = (
+            ((hue <= 12) | (hue >= 168))
+            & (saturation >= 65) & (value >= 45)
+        )
+        black_ink = (value <= 145) & (saturation <= 155)
+        paper_near = cv2.dilate(
+            paper.astype(np.uint8),
+            cv2.getStructuringElement(cv2.MORPH_RECT, (13, 13)),
+        ) > 0
+
+        best_pair: tuple[float, dict[str, Any]] | None = None
+        debug: dict[str, np.ndarray] = {
+            "trump_durak_click_paper": paper.astype(np.uint8) * 255,
+        }
+        families = (
+            ("red", red_ink & paper_near, {"H", "D"}),
+            ("black", black_ink & paper_near, {"S", "C"}),
+        )
+        scale = max(0.5, min(width / 1919.0, height / 1079.0))
+
+        for family_name, family_mask_bool, allowed_suits in families:
+            family_mask = family_mask_bool.astype(np.uint8) * 255
+            family_mask = cv2.morphologyEx(
+                family_mask, cv2.MORPH_CLOSE,
+                cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)),
+            )
+            debug[f"trump_durak_click_{family_name}_ink"] = family_mask
+            count, _labels, stats, _centres = cv2.connectedComponentsWithStats(
+                family_mask, 8
+            )
+            components: list[dict[str, Any]] = []
+            for label_index in range(1, count):
+                bx, by, box_w, box_h, area = map(int, stats[label_index])
+                if area < int(45 * scale * scale) or box_w < int(7 * scale) or box_h < int(7 * scale):
+                    continue
+                if box_w > crop.shape[1] * 0.72 or box_h > crop.shape[0] * 0.82:
+                    continue
+                component = crop[by:by + box_h, bx:bx + box_w]
+                rank_options: list[tuple[float, str, int]] = []
+                suit_options: list[tuple[float, str, int]] = []
+                for angle in (0, 90, 180, 270):
+                    rotated = np.rot90(component, angle // 90).copy()
+                    rank, rank_confidence = self.recognizer.templates.classify_rank(rotated)
+                    suit, suit_confidence = self.recognizer.templates.classify_suit(
+                        rotated, allowed=allowed_suits
+                    )
+                    if rank != "?":
+                        rank_options.append((float(rank_confidence), rank, angle))
+                    if suit in allowed_suits:
+                        suit_options.append((float(suit_confidence), suit, angle))
+                if not rank_options and not suit_options:
+                    continue
+                rank_best = max(rank_options, default=(0.0, "?", 0))
+                suit_best = max(suit_options, default=(0.0, "?", 0))
+                components.append({
+                    "bbox": (bx + x1, by + y1, bx + x1 + box_w, by + y1 + box_h),
+                    "local_bbox": (bx, by, bx + box_w, by + box_h),
+                    "area": area,
+                    "rank": rank_best[1], "rank_confidence": rank_best[0],
+                    "rank_angle": rank_best[2],
+                    "suit": suit_best[1], "suit_confidence": suit_best[0],
+                    "suit_angle": suit_best[2],
+                })
+
+            for rank_component in components:
+                if rank_component["rank_confidence"] < 0.68:
+                    continue
+                if rank_component["rank"] not in {
+                    "6", "7", "8", "9", "10", "J", "Q", "K", "A"
+                }:
+                    continue
+                for suit_component in components:
+                    if suit_component is rank_component or suit_component["suit_confidence"] < 0.60:
+                        continue
+                    if rank_component["rank_angle"] != suit_component["suit_angle"]:
+                        continue
+                    rx1, ry1, rx2, ry2 = rank_component["local_bbox"]
+                    sx1, sy1, sx2, sy2 = suit_component["local_bbox"]
+                    rank_cy = (ry1 + ry2) * 0.5
+                    suit_cy = (sy1 + sy2) * 0.5
+                    y_tolerance = max(ry2 - ry1, sy2 - sy1) * 0.48
+                    horizontal_gap = rx1 - sx2
+                    if abs(rank_cy - suit_cy) > y_tolerance:
+                        continue
+                    if not (-2 * scale <= horizontal_gap <= crop.shape[1] * 0.30):
+                        continue
+                    score = (
+                        rank_component["rank_confidence"] * 0.55
+                        + suit_component["suit_confidence"] * 0.45
+                    )
+                    payload = {
+                        "rank": rank_component["rank"],
+                        "suit": suit_component["suit"],
+                        "rank_confidence": rank_component["rank_confidence"],
+                        "suit_confidence": suit_component["suit_confidence"],
+                        "confidence": min(
+                            rank_component["rank_confidence"],
+                            suit_component["suit_confidence"],
+                        ),
+                        "rotation_degrees": rank_component["rank_angle"],
+                        "rank_symbol_bbox": list(rank_component["bbox"]),
+                        "symbol_bbox": list(suit_component["bbox"]),
+                        "ink_family": family_name,
+                    }
+                    if best_pair is None or score > best_pair[0]:
+                        best_pair = (score, payload)
+
+        if best_pair is None:
+            empty["paper_ratio"] = round(paper_ratio, 4)
+            empty["status"] = "durak_click_trump_glyphs_not_paired"
+            return empty, debug
+
+        result = {**empty, **best_pair[1]}
+        result.update({
+            "detected": True,
+            "status": "detected_durak_click_face",
+            "profile": "durak_click",
+            "deck_back_bbox": [0, int(y1), int(width * 0.040), int(y2)],
+            "paper_ratio": round(paper_ratio, 4),
+        })
+        return result, debug
 
     def _detect_fan_indices(
         self,
