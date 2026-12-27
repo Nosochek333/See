@@ -857,7 +857,7 @@ class ScreenCardDetector:
                     # glyph components, then let edge geometry and pairing
                     # reject portrait artwork.
                     valid_component = (
-                        22 <= area <= 820 and 5 <= glyph_w <= 52 and 7 <= glyph_h <= 56
+                        22 <= area <= 780 and 5 <= glyph_w <= 52 and 7 <= glyph_h <= 56
                     )
                 else:
                     valid_component = (
@@ -878,7 +878,7 @@ class ScreenCardDetector:
                 fragments: list[dict[str, Any]] = []
                 if (
                     native_widescreen
-                    and x >= left + (right - left) * 0.34
+                    and x >= width * 0.50
                     and area >= 600
                     and glyph_h >= 32
                     and glyph_w >= 22
@@ -1383,8 +1383,7 @@ class ScreenCardDetector:
                 rank_height = rank_comp["bbox"][3] - rank_comp["bbox"][1]
                 # Tiny horizontal slivers are often the lower tail of a face
                 # illustration, not a complete rank index.
-                rank_width = rank_comp["bbox"][2] - rank_comp["bbox"][0]
-                if rank_height < 16 or rank_width < 12:
+                if rank_height < 13:
                     continue
             score = (
                 0.58 * rank_conf
@@ -1395,7 +1394,7 @@ class ScreenCardDetector:
             # The far-right index can be strongly occluded by the adjacent
             # card. Keep its weaker-but-geometrically-valid pair for review;
             # the advisor still warns on low confidence.
-            minimum_pair_score = 0.58 if pair.get("far_right_pair") else 0.66
+            minimum_pair_score = 0.64 if pair.get("far_right_pair") else 0.68
             if score < minimum_pair_score:
                 continue
             pair_options.append({
