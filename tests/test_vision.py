@@ -847,17 +847,18 @@ class VisionTests(unittest.TestCase):
         ]
         for index, (rank, suit, angle) in enumerate(cards):
             ink = (205, 15, 15) if suit in "♥♦" else (15, 15, 15)
-            card = Image.new("RGB", (112, 88), (250, 250, 250))
+            card = Image.new("RGB", (150, 88), (250, 250, 250))
             draw = ImageDraw.Draw(card)
-            draw.rectangle((1, 1, 110, 86), outline=(10, 10, 10), width=2)
+            draw.rectangle((1, 1, 148, 86), outline=(10, 10, 10), width=2)
             draw.text((5, 3), rank, font=rank_font, fill=ink)
-            draw.text((54, 3), suit, font=suit_font, fill=ink)
-            exposed_strip = card.crop((0, 0, 112, 66))
+            draw.text((76, 3), suit, font=suit_font, fill=ink)
+            exposed_strip = card.crop((0, 0, 122, 66))
             rotated = exposed_strip.rotate(
                 angle, resample=Image.Resampling.BICUBIC,
                 expand=True, fillcolor=(30, 95, 55),
             )
-            canvas.paste(rotated, (150 + index * 70, 580 + index * 3))
+            # Leave each rank+suit strip exposed while partially covering the card body.
+            canvas.paste(rotated, (45 + index * 120, 580 + index * 3))
 
         frame = cv2.cvtColor(np.asarray(canvas), cv2.COLOR_RGB2BGR)
         detector = ScreenCardDetector(

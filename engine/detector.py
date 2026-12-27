@@ -778,7 +778,7 @@ class ScreenCardDetector:
             # Compare all templates here so the HOG margin is calibrated in
             # the same way as the standalone suit recognizer.
             suit, confidence = self.recognizer.templates.classify_suit(
-                rotated, allowed=allowed_suits, use_shape=True
+                rotated, allowed=allowed_suits
             )
             angle_scores.append({
                 "angle": angle,
@@ -1402,7 +1402,7 @@ class ScreenCardDetector:
         pair_features = templates.extract_features(pair_inputs, executor=executor)
         pair_classifications = templates.classify_features(
             pair_features, pair_roles, pair_allowed_suits,
-            suit_images=pair_inputs, use_shape=True,
+            suit_images=pair_inputs, use_shape=False,
         )
         best_predictions: list[dict[str, Any]] = [
             {
@@ -1468,7 +1468,7 @@ class ScreenCardDetector:
             )
             retry_results = templates.classify_features(
                 retry_features, retry_roles, retry_allowed,
-                suit_images=retry_crops, use_shape=True,
+                suit_images=retry_crops, use_shape=False,
             )
             for (pair_index, role, adjusted_angle), result in zip(rotation_jobs, retry_results):
                 pair = pair_predictions[pair_index]
@@ -1814,7 +1814,7 @@ class ScreenCardDetector:
                 continue
             long_side, short_side = max(rw, rh), min(rw, rh)
             ratio = short_side / max(1.0, long_side)
-            if not (0.50 <= ratio <= 0.88):
+            if not (0.52 <= ratio <= 0.78):
                 counts["reject_aspect_ratio"] += 1
                 continue
 
@@ -2146,9 +2146,25 @@ class ScreenCardDetector:
         diagnostics["fan_index"] = fan_diagnostics
         debug_masks.update(fan_debug)
 
-        table_index_results, table_index_diagnostics, table_index_debug = self._detect_fan_indices(
-            frame, green_bounds_full, [], executor=executor, search_zone="table"
+        frame_h, frame_w = frame.shape[:2]
+        native_widescreen = (
+            frame_w >= 1200 and frame_h >= 700
+            and frame_w / max(1, frame_h) >= 1.55
         )
+        with self._zones_lock:
+            custom_zones = self._zones_custom
+        if native_widescreen or custom_zones:
+            table_index_results, table_index_diagnostics, table_index_debug = self._detect_fan_indices(
+                frame, green_bounds_full, [], executor=executor, search_zone="table"
+            )
+        else:
+            table_index_results = []
+            table_index_diagnostics = {
+                "enabled": False, "zone": "table",
+                "reason": "legacy_capture_without_custom_table_zone",
+                "accepted": 0, "added_to_overlay": 0,
+            }
+            table_index_debug = {}
         diagnostics["table_index"] = table_index_diagnostics
         debug_masks.update(table_index_debug)
 
