@@ -399,7 +399,7 @@ class CaptureWorker(threading.Thread):
                 recognize_ms = (finished - started) * 1000.0
 
                 stats = self._pipeline_stats()
-                latency_ms = (finished - item.source.captured_at) * 1000.0
+                latency_ms = (finished - item.captured_at) * 1000.0
                 stage_total_ms = item.prepare_ms + item.geometry_ms + recognize_ms
                 diagnostics["pipeline"] = {
                     "capture_fps": round(item.source.capture_fps, 2),
@@ -533,6 +533,7 @@ class CaptureWorker(threading.Thread):
                 continue
             try:
                 recognition_update = None
+                new_full_result = False
                 while True:
                     try:
                         recognition_update = self._recognition_results.get_nowait()
@@ -540,6 +541,7 @@ class CaptureWorker(threading.Thread):
                         break
 
                 if recognition_update is not None:
+                    new_full_result = True
                     (
                         source_item,
                         recognized,
@@ -644,7 +646,7 @@ class CaptureWorker(threading.Thread):
                     frame_sequence=item.sequence,
                 )
                 self._publish_latest(result)
-                if latest_full_sequence == item.sequence:
+                if new_full_result:
                     self._log_diagnostics(result)
                 self._last_error = ""
             except Exception as exc:
@@ -803,8 +805,7 @@ class CaptureWorker(threading.Thread):
         threads: list[threading.Thread] = [capture_thread]
 
         if (
-            self._staged
-            and callable(getattr(self.detector, "reset_tracking", None))
+            callable(getattr(self.detector, "reset_tracking", None))
             and callable(getattr(self.detector, "track_detections", None))
         ):
             threads.append(threading.Thread(
