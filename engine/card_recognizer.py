@@ -116,15 +116,45 @@ class CardRecognizer:
         x2, y2 = min(image.shape[1], x2 + pad), min(image.shape[0], y2 + pad)
         return image[y1:y2, x1:x2]
 
-    def _classify_suit_crop(self, crop: np.ndarray | None) -> tuple[str, float, float]:
+    @classmethod
+    def _color_family(cls, image: np.ndarray | None) -> str | None:
+        if image is None or image.size == 0:
+            return None
+        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+        hue, saturation, value = cv2.split(hsv)
+        red = ((hue <= 12) | (hue >= 168)) & (saturation >= 55) & (value >= 65) & (value <= 252)
+        dark = (value <= 175) & (saturation <= 90)
+        ink_count = int(np.count_nonzero(red | dark))
+        # A blank/washed-out crop has no colour evidence; it must not default
+        # to hearts just because _red_ratio's empty-mask sentinel is 0.5.
+        minimum_ink = max(4, int(round(image.shape[0] * image.shape[1] * 0.012)))
+        if ink_count < minimum_ink:
+            return None
+        red_ratio = float(np.count_nonzero(red)) / ink_count
+        if red_ratio > 0.18:
+            return "red"
+        if red_ratio < 0.025:
+            return "black"
+        return None
+
+    def _classify_suit_crop(
+        self, crop: np.ndarray | None, *, color_hint: str | None = None
+    ) -> tuple[str, float, float]:
         if crop is None or crop.size == 0:
             return "?", 0.0, 0.5
         red_ratio = self._red_ratio(crop)
-        allowed_suits = {"H", "D"} if red_ratio > 0.18 else ({"S", "C"} if red_ratio < 0.025 else None)
+        family = self._color_family(crop) or color_hint
+        if family == "red":
+            allowed_suits = {"H", "D"}
+        elif family == "black":
+            allowed_suits = {"S", "C"}
+        else:
+            # Unknown ink colour is not allowed to jump to the opposite family.
+            return "?", 0.0, red_ratio
         suit, confidence = self.templates.classify_suit(crop, allowed=allowed_suits)
         return suit, confidence, red_ratio
 
-    def recognize(self, card_image: np.ndarray) -> CardRecognition:
+    def recognize(self, card_image: np.ndarray, *, profile: str = "standard") -> CardRecognition:
         """Recognize corner indices in both common card-index layouts.
 
         Newer web-game decks often put the rank in the upper-left and suit in
@@ -136,6 +166,55 @@ class CardRecognizer:
             return CardRecognition("?", "?", 0.0, 0.0, 0.0, 0)
 
         candidates: list[CardRecognition] = []
+
+        # Durak.click puts a large rank and suit pip in the centre of each
+        # otherwise flat card. The tiny corner index is visually secondary;
+        # reading the two large central glyphs is much more reliable and keeps
+        # the small corner print from contaminating the crop.
+        if profile == "durak_click":
+            # These cards are upright in the new interface. Their large rank
+            # occupies the upper centre and the large suit pip the lower centre.
+            # Use nearly the full card width: "10" is much wider than a single
+            # face glyph and must not be clipped into something Q-like.
+            oriented = cv2.resize(
+                card_image, (200, 280), interpolation=cv2.INTER_CUBIC
+            )
+            # Exclude tiny mirrored corner indices. The large rank is
+            # centred in the upper half; the main suit pip sits below it.
+            central_rank_region = oriented[30:120, 25:175]
+            central_rank_crop = self._isolated_components_crop(
+                central_rank_region, border=4
+            )
+            if central_rank_crop is None:
+                central_rank_crop = central_rank_region
+            central_suit_region = oriented[125:245, 35:165]
+            central_suit_crop = self._isolated_components_crop(
+                central_suit_region, border=4
+            )
+            if central_suit_crop is None:
+                central_suit_crop = central_suit_region
+            rank, rank_confidence = self.templates.classify_rank(
+                central_rank_crop
+            )
+            rank_family = self._color_family(central_rank_crop)
+            suit, suit_confidence, _ratio = self._classify_suit_crop(
+                central_suit_crop,
+                color_hint=rank_family or self._color_family(central_suit_crop),
+            )
+            central_confidence = min(rank_confidence, suit_confidence)
+            if (
+                rank != "?" and suit != "?"
+                and central_confidence >= 0.50
+            ):
+                return CardRecognition(
+                    rank=rank,
+                    suit=suit,
+                    confidence=central_confidence,
+                    rank_confidence=rank_confidence,
+                    suit_confidence=suit_confidence,
+                    orientation=0,
+                )
+
         for orientation in range(4):
             oriented = np.rot90(card_image, orientation).copy()
             oriented = cv2.resize(oriented, (200, 280), interpolation=cv2.INTER_CUBIC)
@@ -144,9 +223,12 @@ class CardRecognizer:
             rank_zone = oriented[7:105, 5:92]
             rank_crop = self._isolated_components_crop(rank_zone, border=5)
             rank, rank_confidence = self.templates.classify_rank(rank_crop)
+            rank_family = self._color_family(rank_crop)
             suit_zone = oriented[7:105, 108:195]
             suit_crop = self._isolated_components_crop(suit_zone, border=5)
-            suit, suit_confidence, _red_ratio = self._classify_suit_crop(suit_crop)
+            suit, suit_confidence, _red_ratio = self._classify_suit_crop(
+                suit_crop, color_hint=rank_family
+            )
             new_confidence = float(np.sqrt(max(0.0, rank_confidence * suit_confidence)))
             candidates.append(CardRecognition(
                 rank=rank,
@@ -167,7 +249,10 @@ class CardRecognizer:
                 legacy_corner, split_y=46.0, top_group=False
             )
             legacy_rank, legacy_rank_conf = self.templates.classify_rank(legacy_rank_crop)
-            legacy_suit, legacy_suit_conf, _legacy_red = self._classify_suit_crop(legacy_suit_crop)
+            legacy_rank_family = self._color_family(legacy_rank_crop)
+            legacy_suit, legacy_suit_conf, _legacy_red = self._classify_suit_crop(
+                legacy_suit_crop, color_hint=legacy_rank_family
+            )
             candidates.append(CardRecognition(
                 rank=legacy_rank,
                 suit=legacy_suit,

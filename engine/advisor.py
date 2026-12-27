@@ -46,6 +46,9 @@ class VisionObservation:
     trump_confidence: float = 0.0
     opponent_count: int | None = None
     opponent_count_confidence: float = 0.0
+    game_prompt: str | None = None
+    game_prompt_confidence: float = 0.0
+    take_available: bool = False
     frame_sequence: int = 0
     warnings: list[str] = field(default_factory=list)
 
@@ -153,12 +156,19 @@ def extract_vision_observation(result, templates=None) -> VisionObservation:
         bbox = tuple(int(value) for value in detection.bbox)
         anchor = detection.anchor
         item = CardObservation(card, confidence, bbox, anchor)
-        if anchor is not None and float(anchor[1]) >= height * 0.66:
+        zone = str(getattr(detection, "zone", "unknown") or "unknown")
+        if zone == "hand":
             hand_candidates.append(item)
-        elif anchor is None:
-            centre_y = (bbox[1] + bbox[3]) * 0.5
-            if height * 0.20 <= centre_y <= height * 0.68:
-                table_candidates.append(item)
+        elif zone == "table":
+            table_candidates.append(item)
+        elif zone == "unknown":
+            # Backward compatibility for integrations without zone metadata.
+            if anchor is not None and float(anchor[1]) >= height * 0.66:
+                hand_candidates.append(item)
+            elif anchor is None:
+                centre_y = (bbox[1] + bbox[3]) * 0.5
+                if height * 0.20 <= centre_y <= height * 0.68:
+                    table_candidates.append(item)
 
     def unique_best(items: Iterable[CardObservation]) -> list[CardObservation]:
         best: dict[Card, CardObservation] = {}
@@ -170,10 +180,24 @@ def extract_vision_observation(result, templates=None) -> VisionObservation:
             item.anchor[0] if item.anchor is not None else (item.bbox[0] + item.bbox[2]) / 2
         ))
 
-    observation.hand = unique_best(hand_candidates)
+    observation.hand = unique_best(hand_candidates)[:6]
     observation.table = unique_best(table_candidates)
 
     diagnostics = getattr(result, "diagnostics", {}) or {}
+    ui_state = diagnostics.get("game_ui", {}) or {}
+    observation.game_prompt = (
+        ui_state.get("prompt")
+        if ui_state.get("prompt") in {"your_turn", "defend"}
+        else None
+    )
+    observation.game_prompt_confidence = float(ui_state.get("confidence", 0.0) or 0.0)
+    observation.take_available = bool(ui_state.get("take_available", False))
+    if observation.game_prompt == "your_turn":
+        observation.warnings.append("Подсказка интерфейса: «Ваш ход!» (зелёный сигнал).")
+    elif observation.game_prompt == "defend":
+        observation.warnings.append("Подсказка интерфейса: «Бейтесь!» (красный сигнал).")
+    if observation.take_available:
+        observation.warnings.append("На экране доступна кнопка «Беру».")
     trump = diagnostics.get("trump", {}) or {}
     observation.trump_suit = _suit_to_engine(trump.get("suit") or "")
     observation.trump_rank = _rank_to_engine(trump.get("rank") or "")
@@ -194,9 +218,9 @@ def extract_vision_observation(result, templates=None) -> VisionObservation:
         observation.warnings.append("Число карт соперника не распознано — проверьте его в панели.")
     if not observation.hand:
         observation.warnings.append("Карты руки пока не распознаны.")
-    elif any(item.confidence < 0.72 for item in observation.hand):
+    elif len(observation.hand) < 6:
         observation.warnings.append(
-            "Есть карты с низкой уверенностью. Проверьте достоинство и масть каждой карты."
+            f"В руке распознано {len(observation.hand)} из 6 карт. Проверьте веер перед расчётом хода."
         )
     return observation
 
@@ -218,6 +242,7 @@ class DurakAdvisorController:
         self._manual_deck_count = False
         self._last_hand: set[Card] = set()
         self._last_table: set[Card] = set()
+        self._awaiting_table_clear = False
 
     def update_observation(self, observation: VisionObservation) -> None:
         self.observation = observation
@@ -228,6 +253,7 @@ class DurakAdvisorController:
             self.status = "Проверьте карты, козырь и число соперника, затем сформируйте позицию."
             return
         self._reconcile_live_changes()
+        self._sync_turn_from_ui()
         # The number printed on the UI is the post-action count. Apply it after
         # reconstructing visible plays, otherwise the same card would be
         # subtracted once by the rules engine and a second time by the OCR.
@@ -279,9 +305,18 @@ class DurakAdvisorController:
             raise ValueError("Открытый козырь уже отмечен на столе; проверьте его распознавание.")
 
         if attacker == "auto":
-            # The opponent's played cards normally occupy the upper/middle table
-            # area; the player's fan is the lower band.
-            attacker = "opponent" if table else "you"
+            # The new web client exposes the current action as a central prompt.
+            # Use it only when the prompt clearly distinguishes an opening turn
+            # from a defense; otherwise retain the original table-based fallback.
+            if table and (
+                self.observation.game_prompt == "defend"
+                or self.observation.take_available
+            ):
+                attacker = "opponent"
+            elif not table and self.observation.game_prompt == "your_turn":
+                attacker = "you"
+            else:
+                attacker = "opponent" if table else "you"
         if attacker not in {"you", "opponent"}:
             raise ValueError("Неизвестный атакующий игрок.")
 
@@ -356,59 +391,141 @@ class DurakAdvisorController:
         self._cached_position_key = position_key
         return self.last_recommendations
 
+    def _sync_turn_from_ui(self) -> None:
+        """Apply only unambiguous Durak.click turn prompts to the two-player model."""
+        state = self.state
+        if state is None or self._awaiting_table_clear:
+            return
+
+        prompt = self.observation.game_prompt
+        take_available = self.observation.take_available
+        expected_attacker = None
+        expected_phase = None
+
+        if state.table and (prompt == "defend" or take_available):
+            expected_attacker = "opponent"
+            expected_phase = "defend"
+        elif not state.table and prompt == "your_turn":
+            expected_attacker = "you"
+            expected_phase = "attack"
+
+        if expected_attacker is None:
+            return
+        if state.attacker == expected_attacker and state.phase == expected_phase:
+            return
+
+        state.attacker = expected_attacker
+        state.phase = expected_phase
+        state.defender_hand_start = state.hand_count(state.defender)
+        self.status = (
+            "Роль хода уточнена по подсказке интерфейса: "
+            + ("нужно защищаться." if expected_attacker == "opponent" else "ваша атака.")
+        )
+        self._cached_position_key = None
+        self.recalculate()
+
     def _reconcile_live_changes(self) -> None:
         state = self.state
         if state is None:
             return
         observed_hand = {item.card for item in self.observation.hand}
         observed_table = {item.card for item in self.observation.table}
-        removed_from_hand = state.your_hand and (set(state.your_hand) - observed_hand)
-        new_table_cards = observed_table - set(state.table_cards)
 
-        # A single removed card plus a new face-up card is a clear own move.
-        if len(removed_from_hand) == 1 and len(new_table_cards) == 1:
-            card = next(iter(removed_from_hand))
-            if card in new_table_cards and state.current_player == "you":
-                action = "attack"
-                if state.phase == "defend" and state.defender == "you":
-                    action = (
-                        "transfer"
-                        if state.variant == "transfer"
-                        and any(card.rank == item.rank for item in state.table_cards)
-                        else "defend"
-                    )
-                self._apply_visible_action("you", action, card)
+        # After Bito/take, the table can remain visible for a few captured
+        # frames. Do not replay those stale cards as a new attack/transfer.
+        if self._awaiting_table_clear:
+            if observed_table:
+                additions = observed_hand - set(state.your_hand)
+                known = (
+                    set(state.your_hand) | set(state.table_cards) | set(state.discard)
+                    | set(state.opponent_known) | set(state.opponent_played)
+                )
+                if additions:
+                    state.your_hand.extend(card for card in sorted(additions, key=str) if card not in known)
+                self._last_hand = observed_hand
+                self._last_table = observed_table
+                return
+            self._awaiting_table_clear = False
 
-        # A new face-up table card not belonging to our hand is a visible
-        # opponent play. During our defence the attacker may throw in another
-        # card even though the current player remains the defender.
-        state_table = set(state.table_cards)
-        for card in sorted(observed_table - state_table, key=str):
-            if card in state.your_hand:
-                continue
-            opponent_attack_during_our_defence = (
-                state.phase == "defend" and state.attacker == "opponent"
-            )
-            if state.current_player != "opponent" and not opponent_attack_during_our_defence:
+        removed_from_hand = set(state.your_hand) - observed_hand
+        new_table_items = [
+            item for item in self.observation.table
+            if item.card not in set(state.table_cards)
+        ]
+        new_table_cards = {item.card for item in new_table_items}
+
+        # If a card disappears from our hand and appears face-up at once, it is
+        # our play. Match by identity first; don't assume only one card changed.
+        own_visible = [item for item in new_table_items if item.card in removed_from_hand]
+        for item in sorted(own_visible, key=lambda value: value.bbox[0]):
+            card = item.card
+            if state.current_player != "you":
                 continue
             action = "attack"
+            if state.phase == "defend" and state.defender == "you":
+                action = (
+                    "transfer"
+                    if state.variant == "transfer"
+                    and any(card.rank == table_card.rank for table_card in state.table_cards)
+                    else "defend"
+                )
+            self._apply_visible_action("you", action, card)
+
+        # Re-evaluate the pending difference after own plays have been applied.
+        state_table = set(state.table_cards)
+        opponent_items = [
+            item for item in new_table_items
+            if item.card not in state.your_hand and item.card not in state_table
+        ]
+        opponent_items.sort(key=lambda value: value.bbox[0])
+
+        # An opponent that is currently defending can transfer instead of
+        # covering. Detect the same-rank card first, before a batch of table
+        # deltas can change the phase and confuse the remaining event.
+        transfer_item = None
+        if (
+            state.phase == "defend"
+            and state.defender == "opponent"
+            and state.variant == "transfer"
+            and state.hand_count(state.attacker) >= len(state.table) + 1
+        ):
+            table_ranks = {card.rank for card in state.table_cards}
+            transfer_item = next(
+                (item for item in opponent_items if item.card.rank in table_ranks),
+                None,
+            )
+        if transfer_item is not None:
+            self._apply_visible_action("opponent", "transfer", transfer_item.card)
+            opponent_items = [item for item in opponent_items if item is not transfer_item]
+
+        for item in opponent_items:
+            card = item.card
+            if card in state.your_hand or card in state.table_cards:
+                continue
+            # If the opponent is attacking, a newly visible card is an attack
+            # or throw-in. If the opponent is defending, it must be a cover.
             if state.phase == "defend" and state.defender == "opponent":
                 action = "defend"
+            elif state.attacker == "opponent" and state.phase in {"attack", "defend", "after_defense"}:
+                action = "attack"
+            else:
+                continue
             self._apply_visible_action("opponent", action, card)
 
-        # Additions to our hand usually represent a draw. Reconcile only cards
-        # absent from every known game zone to avoid silently duplicating cards.
+        # Cards newly appearing in our hand usually represent a draw or taking
+        # the table. Reconcile only cards absent from every known game zone.
         current_known = (
             set(state.your_hand) | set(state.table_cards) | set(state.discard)
             | set(state.opponent_known) | set(state.opponent_played)
         )
         additions = observed_hand - set(state.your_hand)
-        if additions and all(card not in current_known for card in additions):
-            state.your_hand.extend(sorted(additions, key=str))
+        if additions:
+            state.your_hand.extend(sorted(
+                (card for card in additions if card not in current_known), key=str
+            ))
 
-        # Table disappearance is intentionally not guessed as "бито" or "взял":
-        # the panel asks for a one-click confirmation because these outcomes have
-        # different effects on discard, hand sizes and card probabilities.
+        # A disappeared table is not automatically classified as Bito or pickup:
+        # the button/visible hand delta confirms which of those two outcomes occurred.
         if state.table and not observed_table:
             self.status = "Стол исчез. Подтвердите «Бито» или «Взял стол» в панели."
         self._last_hand = observed_hand
@@ -440,9 +557,10 @@ class DurakAdvisorController:
         if self.state is None:
             return
         state = self.state
-        if state.phase != "after_defense" or not state.all_table_defended:
-            self.status = "«Бито» возможно только после полной защиты."
+        if state.phase not in {"defend", "after_defense"} or not state.all_table_defended:
+            self.status = "«Бито» возможно только после того, как все атаки закрыты."
             return
+        state.phase = "after_defense"
         # Apply the legal round-ending state change without asking the console
         # for cards. The live hand tracker supplies any cards drawn on screen.
         old_attacker, old_defender = state.attacker, state.defender
@@ -452,6 +570,8 @@ class DurakAdvisorController:
         state.phase = "attack"
         state.defender_hand_start = state.hand_count(state.defender)
         state.round_number += 1
+        self._awaiting_table_clear = True
+        self._last_table = set(self.observation.table)
         self.status = f"Подтверждено «бито». Следующий атакующий: {state.attacker}."
         self.recalculate()
 
@@ -473,6 +593,8 @@ class DurakAdvisorController:
         state.phase = "attack"
         state.round_number += 1
         state.defender_hand_start = state.hand_count(state.defender)
+        self._awaiting_table_clear = True
+        self._last_table = set(self.observation.table)
         self.status = f"{'Вы' if actor == 'you' else 'Соперник'} взял стол."
         self.recalculate()
 
@@ -482,6 +604,7 @@ class DurakAdvisorController:
         self._manual_deck_count = False
         self._last_hand.clear()
         self._last_table.clear()
+        self._awaiting_table_clear = False
         self.status = "Позиция сброшена. Наблюдение продолжается."
         self.last_recommendations = []
 
@@ -497,8 +620,8 @@ class DurakAdvisorPanel:
         self._last_sequence = -1
         self.window = tk.Toplevel(overlay_root)
         self.window.title("Durak AI — лучший ход")
-        self.window.geometry("360x740+8+80")
-        self.window.minsize(320, 560)
+        self.window.geometry("390x790+8+70")
+        self.window.minsize(340, 620)
         self.window.attributes("-topmost", True)
         self.window.attributes("-alpha", 0.94)
         self.window.configure(bg="#101820")
@@ -515,19 +638,43 @@ class DurakAdvisorPanel:
         except Exception:
             logger.warning("Не удалось исключить панель Durak AI из захвата.", exc_info=True)
         self._build()
+        self._accent_phase = 0
+        self.window.after(180, self._animate_accent)
+
+    def _animate_accent(self) -> None:
+        """Subtle pulse on the recommendation card; never blocks vision updates."""
+        try:
+            if not self.window.winfo_exists():
+                return
+            palette = ("#1e8e70", "#2dbf91", "#48e0ad", "#2dbf91")
+            color = palette[self._accent_phase % len(palette)]
+            self._accent_phase += 1
+            if hasattr(self, "best_frame"):
+                self.best_frame.configure(highlightbackground=color)
+            if hasattr(self, "best_label"):
+                self.best_label.configure(fg=color)
+            self.window.after(420, self._animate_accent)
+        except tk.TclError:
+            return
+
+    @staticmethod
+    def _bind_button_hover(button, normal: str, hover: str) -> None:
+        button.configure(cursor="hand2")
+        button.bind("<Enter>", lambda _event: button.configure(bg=hover))
+        button.bind("<Leave>", lambda _event: button.configure(bg=normal))
 
     def _build(self) -> None:
-        bg = "#101820"
-        card_bg = "#1b2a34"
-        accent = "#36d399"
-        text = "#edf4f7"
-        muted = "#9bb0ba"
+        bg = "#0b1220"
+        card_bg = "#142333"
+        accent = "#42e6ad"
+        text = "#f3f8fc"
+        muted = "#9bb0c2"
 
         header = tk.Frame(self.window, bg=bg)
         header.pack(fill="x", padx=12, pady=(12, 4))
         tk.Label(
-            header, text="DURAK AI", bg=bg, fg=accent,
-            font=("Segoe UI", 17, "bold"),
+            header, text="✦ DURAK AI", bg=bg, fg=accent,
+            font=("Segoe UI", 19, "bold"),
         ).pack(anchor="w")
         tk.Label(
             header, text="Зрение + вероятностный расчёт", bg=bg, fg=muted,
@@ -537,7 +684,7 @@ class DurakAdvisorPanel:
         self.status_var = tk.StringVar(value=self.controller.status)
         tk.Label(
             self.window, textvariable=self.status_var, bg=card_bg, fg=text,
-            justify="left", wraplength=324, anchor="w", padx=9, pady=8,
+            justify="left", wraplength=348, anchor="w", padx=9, pady=8,
         ).pack(fill="x", padx=12, pady=7)
 
         self.hand_var = tk.StringVar(value="—")
@@ -560,7 +707,7 @@ class DurakAdvisorPanel:
             ).pack(anchor="w", padx=8, pady=(5, 0))
             tk.Label(
                 frame, textvariable=variable, bg=card_bg, fg=text,
-                justify="left", anchor="w", wraplength=318,
+                justify="left", anchor="w", wraplength=348,
                 font=("Segoe UI", 10, "bold"), padx=8, pady=4,
             ).pack(fill="x")
 
@@ -625,51 +772,67 @@ class DurakAdvisorPanel:
 
         actions = tk.Frame(self.window, bg=bg)
         actions.pack(fill="x", padx=12, pady=4)
-        tk.Button(
+        create_button = tk.Button(
             actions, text="СФОРМИРОВАТЬ ПОЗИЦИЮ",
-            command=self.initialize, bg="#18794e", fg="white",
+            command=self.initialize, bg="#16865e", fg="white",
             activebackground="#239b63", relief="flat",
-            font=("Segoe UI", 9, "bold"), pady=7,
-        ).pack(fill="x", pady=2)
-        tk.Button(
+            font=("Segoe UI", 9, "bold"), pady=8,
+        )
+        create_button.pack(fill="x", pady=3)
+        self._bind_button_hover(create_button, "#16865e", "#20a879")
+        reset_button = tk.Button(
             actions, text="СБРОСИТЬ ПОЗИЦИЮ",
-            command=self.reset, bg="#263640", fg=text,
-            activebackground="#334a57", relief="flat", pady=5,
-        ).pack(fill="x", pady=2)
+            command=self.reset, bg="#26394a", fg=text,
+            activebackground="#334a57", relief="flat", pady=6,
+        )
+        reset_button.pack(fill="x", pady=3)
+        self._bind_button_hover(reset_button, "#26394a", "#354e62")
 
         best = tk.LabelFrame(
-            self.window, text="ЛУЧШИЙ ХОД", bg=card_bg, fg=accent,
-            font=("Segoe UI", 10, "bold"), bd=1, relief="groove",
+            self.window, text="✦ ЛУЧШИЙ ХОД", bg=card_bg, fg=accent,
+            font=("Segoe UI", 10, "bold"), bd=0, relief="flat",
+            highlightthickness=2, highlightbackground="#1e8e70",
         )
         best.pack(fill="both", expand=True, padx=12, pady=7)
+        self.best_frame = best
         self.best_var = tk.StringVar(value="Позиция ещё не сформирована.")
-        tk.Label(
+        self.best_label = tk.Label(
             best, textvariable=self.best_var, bg=card_bg, fg=accent,
-            justify="left", anchor="nw", wraplength=318,
-            font=("Segoe UI", 13, "bold"), padx=9, pady=8,
-        ).pack(fill="x")
+            justify="left", anchor="nw", wraplength=348,
+            font=("Segoe UI", 14, "bold"), padx=11, pady=10,
+        )
+        self.best_label.pack(fill="x")
         self.explanation_var = tk.StringVar(value="")
         tk.Label(
             best, textvariable=self.explanation_var, bg=card_bg, fg=text,
             justify="left", anchor="nw", wraplength=318,
             font=("Segoe UI", 9), padx=9, pady=4,
         ).pack(fill="x")
+        self.actions_var = tk.StringVar(value="")
+        tk.Label(
+            best, textvariable=self.actions_var, bg=card_bg, fg="#c6d6e2",
+            justify="left", anchor="nw", wraplength=318,
+            font=("Segoe UI", 9, "bold"), padx=9, pady=5,
+        ).pack(fill="x")
 
         buttons = tk.Frame(self.window, bg=bg)
         buttons.pack(fill="x", padx=12, pady=(1, 10))
-        tk.Button(
+        self.pass_button = tk.Button(
             buttons, text="БИТО", command=self.confirm_pass,
-            bg="#245c4b", fg="white", relief="flat", width=10,
-        ).pack(side="left", padx=2)
-        tk.Button(
+            bg="#16865e", fg="white", relief="flat", width=10,
+        )
+        self.pass_button.pack(side="left", padx=2)
+        self.your_take_button = tk.Button(
             buttons, text="Я ВЗЯЛ", command=lambda: self.confirm_take("you"),
             bg="#3b4550", fg="white", relief="flat", width=10,
-        ).pack(side="left", padx=2)
-        tk.Button(
+        )
+        self.your_take_button.pack(side="left", padx=2)
+        self.opponent_take_button = tk.Button(
             buttons, text="СОПЕРНИК ВЗЯЛ",
             command=lambda: self.confirm_take("opponent"),
             bg="#3b4550", fg="white", relief="flat",
-        ).pack(side="left", padx=2)
+        )
+        self.opponent_take_button.pack(side="left", padx=2)
 
     def update(self, result) -> None:
         if result is None or getattr(result, "frame", None) is None:
@@ -744,8 +907,6 @@ class DurakAdvisorPanel:
                     trump_text = f"{rank}{obs.trump_suit}"
             else:
                 trump_text = f"МАСТЬ: {obs.trump_suit}"
-            if obs.trump_confidence:
-                trump_text += f"  ({obs.trump_confidence * 100:.0f}%)"
         self.trump_var.set(trump_text)
         if obs.trump_rank and self.trump_rank_var.get() == "?":
             self.trump_rank_var.set(obs.trump_rank)
@@ -762,8 +923,22 @@ class DurakAdvisorPanel:
             self.stock_var.set("—")
             self.best_var.set("Проверьте поля и нажмите «Сформировать позицию».")
             self.explanation_var.set("\n".join(obs.warnings))
+            self.actions_var.set("")
+            self.pass_button.configure(state="disabled")
+            self.your_take_button.configure(state="disabled")
+            self.opponent_take_button.configure(state="disabled")
             self.status_var.set(self.controller.status)
             return
+
+        self.pass_button.configure(
+            state="normal" if state.table and state.all_table_defended else "disabled"
+        )
+        self.your_take_button.configure(
+            state="normal" if state.table and state.phase == "defend" and state.defender == "you" else "disabled"
+        )
+        self.opponent_take_button.configure(
+            state="normal" if state.table and state.phase == "defend" and state.defender == "opponent" else "disabled"
+        )
 
         self.opponent_var.set(str(state.opponent_count))
         self.stock_var.set(f"{state.deck_count} карт")
@@ -778,6 +953,7 @@ class DurakAdvisorPanel:
             self.explanation_var.set(
                 forecast_opponent_move(state) or "Проверьте распознанную позицию."
             )
+            self.actions_var.set("ДОСТУПНЫЕ ДЕЙСТВИЯ: ожидание.")
             return
 
         best = options[0]
@@ -799,4 +975,17 @@ class DurakAdvisorPanel:
             best.explanation + probability
             + (f"\n\nПРОВЕРКА: {warnings_text}" if warnings_text else "")
         )
+        action_names = {
+            "attack": "АТАКОВАТЬ",
+            "defend": "ЗАЩИТИТЬ",
+            "transfer": "ПЕРЕВЕСТИ",
+            "take": "ВЗЯТЬ",
+            "pass": "БИТО",
+        }
+        action_lines = [
+            f"• {action_names.get(item.action, item.action.upper())}"
+            + (f" — {full_card_name(item.card).upper()}" if item.card else "")
+            for item in options
+        ]
+        self.actions_var.set("ДОСТУПНЫЕ ДЕЙСТВИЯ:\n" + "\n".join(action_lines))
 

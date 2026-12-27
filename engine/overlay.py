@@ -8,13 +8,14 @@ import queue
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 import tkinter as tk
 
 import cv2
 import numpy as np
 
 from .card_recognizer import warp_card
-from .config import VisionConfig
+from .config import VisionConfig, save_zones
 from .detector import CardDetection
 from .language import LanguagePack
 from .worker import CaptureWorker, WorkerResult
@@ -158,6 +159,13 @@ class OverlayApp:
         self._key_states: dict[int, bool] = {}
         self._last_error = ""
         self._geometry_set = False
+        self._zone_editing = False
+        self._zone_drag: dict[str, Any] | None = None
+        # Bind directly to the canvas: Tk events from a child do not bubble
+        # through arbitrary parent widget bindings.
+        self.canvas.bind("<ButtonPress-1>", self._zone_mouse_down)
+        self.canvas.bind("<B1-Motion>", self._zone_mouse_move)
+        self.canvas.bind("<ButtonRelease-1>", self._zone_mouse_up)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.advisor_panel = None
         if advisor_enabled:
@@ -190,6 +198,145 @@ class OverlayApp:
         self._key_states[virtual_key] = down
         return down and not was_down
 
+    def _set_click_through(self, enabled: bool) -> None:
+        """Toggle desktop hit-testing while the user edits the zone rectangles."""
+        try:
+            from ctypes import wintypes
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            get_ancestor = user32.GetAncestor
+            get_ancestor.argtypes = [wintypes.HWND, wintypes.UINT]
+            get_ancestor.restype = wintypes.HWND
+            hwnd = get_ancestor(wintypes.HWND(self.root.winfo_id()), 2)
+            if not hwnd:
+                raise ctypes.WinError(ctypes.get_last_error())
+            get_long = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
+            set_long = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
+            get_long.argtypes = [wintypes.HWND, ctypes.c_int]
+            get_long.restype = ctypes.c_ssize_t
+            set_long.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+            set_long.restype = ctypes.c_ssize_t
+            style = get_long(hwnd, -20)
+            updated = (style | 0x20) if enabled else (style & ~0x20)
+            ctypes.set_last_error(0)
+            set_long(hwnd, -20, updated)
+            error = ctypes.get_last_error()
+            if error:
+                raise ctypes.WinError(error)
+            user32.SetWindowPos.argtypes = [
+                wintypes.HWND, wintypes.HWND,
+                ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                wintypes.UINT,
+            ]
+            user32.SetWindowPos.restype = wintypes.BOOL
+            if not user32.SetWindowPos(
+                hwnd, wintypes.HWND(-1), 0, 0, 0, 0,
+                0x0001 | 0x0002 | 0x0010 | 0x0020,
+            ):
+                raise ctypes.WinError(ctypes.get_last_error())
+        except Exception:
+            logger.exception("Не удалось изменить режим кликабельности оверлея")
+            raise
+
+    def _toggle_zone_editing(self) -> None:
+        self._zone_editing = not self._zone_editing
+        self._zone_drag = None
+        self._set_click_through(not self._zone_editing)
+        if self._zone_editing:
+            self.root.deiconify()
+            self.root.lift()
+            self.root.focus_force()
+            print("Редактирование зон: перетаскивай рамки или их углы. F11 — сохранить и выйти.")
+        else:
+            zones = self.worker.detector.get_zones()
+            save_zones(self.config.zones_path, zones["hand"], zones["table"])
+            print(f"Зоны сохранены в {Path(self.config.zones_path).resolve()}")
+
+    def _zone_frame(self):
+        if self.latest is None or self.latest.frame is None:
+            return None
+        return self.latest.frame
+
+    def _zone_rects_px(self):
+        frame = self._zone_frame()
+        if frame is None:
+            return {}
+        return self.worker.detector.get_zone_rectangles(frame.shape)
+
+    def _zone_mouse_down(self, event) -> None:
+        if not self._zone_editing:
+            return
+        frame = self._zone_frame()
+        if frame is None:
+            return
+        x, y = float(event.x), float(event.y)
+        rects = self._zone_rects_px()
+        handle_hits = []
+        for name, rect in rects.items():
+            x1, y1, x2, y2 = rect
+            corners = ((x1, y1), (x2, y1), (x2, y2), (x1, y2))
+            for corner_index, (cx, cy) in enumerate(corners):
+                distance = (x - cx) ** 2 + (y - cy) ** 2
+                if distance <= 20 ** 2:
+                    handle_hits.append((distance, name, corner_index))
+        if handle_hits:
+            _distance, name, corner_index = min(handle_hits)
+            mode = "resize"
+        else:
+            inside = []
+            for name, (x1, y1, x2, y2) in rects.items():
+                if x1 <= x <= x2 and y1 <= y <= y2:
+                    cx, cy = (x1 + x2) * 0.5, (y1 + y2) * 0.5
+                    inside.append(((x - cx) ** 2 + (y - cy) ** 2, name))
+            if not inside:
+                return
+            _distance, name = min(inside)
+            corner_index = -1
+            mode = "move"
+        zones = self.worker.detector.get_zones()
+        self._zone_drag = {
+            "name": name,
+            "mode": mode,
+            "corner": corner_index,
+            "start": (x, y),
+            "initial": tuple(zones[name]),
+        }
+
+    def _zone_mouse_move(self, event) -> None:
+        drag = self._zone_drag
+        frame = self._zone_frame()
+        if not self._zone_editing or drag is None or frame is None:
+            return
+        height, width = frame.shape[:2]
+        sx, sy = drag["start"]
+        dx = (float(event.x) - sx) / max(1, width)
+        dy = (float(event.y) - sy) / max(1, height)
+        x1, y1, x2, y2 = drag["initial"]
+        if drag["mode"] == "move":
+            box_w, box_h = x2 - x1, y2 - y1
+            x1 = max(0.0, min(1.0 - box_w, x1 + dx))
+            y1 = max(0.0, min(1.0 - box_h, y1 + dy))
+            x2, y2 = x1 + box_w, y1 + box_h
+        else:
+            corner = drag["corner"]
+            if corner in (0, 3):
+                x1 = max(0.0, min(x2 - 0.05, x1 + dx))
+            if corner in (1, 2):
+                x2 = min(1.0, max(x1 + 0.05, x2 + dx))
+            if corner in (0, 1):
+                y1 = max(0.0, min(y2 - 0.05, y1 + dy))
+            if corner in (2, 3):
+                y2 = min(1.0, max(y1 + 0.05, y2 + dy))
+        zones = self.worker.detector.get_zones()
+        zones[drag["name"]] = (x1, y1, x2, y2)
+        self.worker.detector.set_zones(zones["hand"], zones["table"])
+
+    def _zone_mouse_up(self, _event) -> None:
+        if not self._zone_editing or self._zone_drag is None:
+            return
+        zones = self.worker.detector.get_zones()
+        save_zones(self.config.zones_path, zones["hand"], zones["table"])
+        self._zone_drag = None
+
     def _poll(self) -> None:
         try:
             while True:
@@ -209,6 +356,11 @@ class OverlayApp:
                 print("Не удалось сохранить диагностику. Подробности: logs/card_screen_vision.log")
         if self._key_pressed(0x79):  # F10 toggle labels
             self.show_labels = not self.show_labels
+        if self._key_pressed(0x7A):  # F11 editable detection zones
+            try:
+                self._toggle_zone_editing()
+            except Exception:
+                logger.exception("Не удалось переключить редактор зон")
         if self._key_pressed(0x76) and self.advisor_panel is not None:  # F7 show/hide advisor
             try:
                 if self.advisor_panel.window.state() == "withdrawn":
@@ -249,6 +401,7 @@ class OverlayApp:
                 self._last_error = self.latest.error
             return
         self._last_error = ""
+        self._draw_zones()
         trump = (self.latest.diagnostics or {}).get("trump", {})
         if trump.get("detected") and trump.get("suit"):
             suit_name = self.language.suits.get(trump["suit"], trump["suit"]).upper()
@@ -280,15 +433,14 @@ class OverlayApp:
         for detection in detections:
             quad = list(detection.quad)
             if self.show_boxes:
+                zone_color = "#27d98a" if detection.zone == "hand" else "#ff5868" if detection.zone == "table" else "#e2d35d"
                 for i in range(4):
                     x1, y1 = quad[i]
                     x2, y2 = quad[(i + 1) % 4]
-                    self.canvas.create_line(x1, y1, x2, y2, fill="#27e36b", width=2)
+                    self.canvas.create_line(x1, y1, x2, y2, fill=zone_color, width=2)
             if not self.show_labels:
                 continue
             label = self.language.card_name(detection.rank, detection.suit)
-            if self.config.show_confidence:
-                label += f"  {detection.confidence * 100:.0f}%"
             x1 = max(2, min(p[0] for p in quad))
             y1 = max(2, min(p[1] for p in quad) - 25)
             text_id = self.canvas.create_text(
@@ -305,6 +457,38 @@ class OverlayApp:
                     fill="#14251b", outline="#27e36b", width=1,
                 )
                 self.canvas.tag_raise(text_id)
+
+    def _draw_zones(self) -> None:
+        rects = self._zone_rects_px()
+        if not rects:
+            return
+        styles = {
+            "hand": ("#28e28c", "РУКА"),
+            "table": ("#ff596b", "СТОЛ"),
+        }
+        for name, (x1, y1, x2, y2) in rects.items():
+            color, label = styles[name]
+            width = 4 if self._zone_editing else 2
+            dash = () if self._zone_editing else (7, 4)
+            self.canvas.create_rectangle(
+                x1, y1, x2, y2, outline=color, width=width, dash=dash,
+            )
+            self.canvas.create_text(
+                x1 + 7, y1 + 7, text=label, anchor="nw",
+                fill=color, font=("Segoe UI", 11, "bold"),
+            )
+            if self._zone_editing:
+                for cx, cy in ((x1, y1), (x2, y1), (x2, y2), (x1, y2)):
+                    self.canvas.create_oval(
+                        cx - 7, cy - 7, cx + 7, cy + 7,
+                        fill=color, outline="#ffffff", width=1,
+                    )
+        if self._zone_editing:
+            self.canvas.create_text(
+                12, 12, anchor="nw",
+                text="F11 — выйти из настройки зон | Тяни рамку для перемещения, углы для изменения размера",
+                fill="#ffffff", font=("Segoe UI", 11, "bold"),
+            )
 
     def _save_debug(self) -> None:
         if self.latest is None or self.latest.frame is None:
@@ -417,7 +601,12 @@ class OverlayApp:
             "timestamp": datetime.now().astimezone().isoformat(),
             "capture_origin": {"x": self.latest.origin_x, "y": self.latest.origin_y},
             "capture_fps_estimate": round(float(self.latest.capture_fps or self.latest.fps), 3),
-            "recognition_fps_estimate": round(float(self.latest.fps), 3),
+            "tracking_fps_estimate": round(
+                float((diagnostics.get("pipeline") or {}).get("tracking_fps", self.latest.fps)), 3
+            ),
+            "recognition_fps_estimate": round(
+                float((diagnostics.get("pipeline") or {}).get("full_recognition_fps", self.latest.fps)), 3
+            ),
             "processing_ms": round(float(self.latest.processing_ms), 2),
             "frame_sequence": int(self.latest.frame_sequence),
             "detection_count": len(self.latest.detections),
@@ -507,9 +696,9 @@ class OverlayApp:
     def run(self) -> None:
         print("Отслеживание экрана запущено.")
         if self.advisor_panel is not None:
-            print("F7 — панель Durak AI | F8 — пауза/продолжить | F9 — диагностика | F10 — подписи | F12 — выход")
+            print("F7 — панель Durak AI | F8 — пауза/продолжить | F9 — диагностика | F10 — подписи | F11 — зоны | F12 — выход")
         else:
-            print("F8 — пауза/продолжить | F9 — диагностика | F10 — подписи | F12 — выход")
+            print("F8 — пауза/продолжить | F9 — диагностика | F10 — подписи | F11 — зоны | F12 — выход")
         try:
             self.root.mainloop()
         finally:

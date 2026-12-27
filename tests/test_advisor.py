@@ -15,6 +15,7 @@ from engine.advisor import (
     observation_card,
 )
 from engine.template_bank import GlyphTemplateBank
+from engine.evaluator import recommend
 from game.cards import Card
 
 
@@ -157,11 +158,101 @@ class AdvisorStateTests(unittest.TestCase):
         self.assertEqual(state.phase, "defend")
 
 
+    def test_detects_opponent_transfer_when_second_same_rank_table_card_appears(self):
+        first_attack = CardObservation(
+            Card("7", "п"), 0.95, (500, 300, 560, 420), (530, 320)
+        )
+        self.controller.update_observation(VisionObservation(
+            hand=list(self.hand), table=[first_attack],
+            trump_suit="к", trump_rank="к", opponent_count=5,
+            opponent_count_confidence=0.95, frame_sequence=1,
+        ))
+        state = self.controller.initialize(
+            trump_rank="к", opponent_count=5, deck_size=36,
+            deck_count=12, variant="transfer", attacker="you",
+        )
+        # The opponent is the defender in this position and transfers with
+        # another seven. The new card is visible to the right of the first.
+        second = CardObservation(
+            Card("7", "б"), 0.95, (570, 300, 630, 420), (600, 320)
+        )
+        self.controller.update_observation(VisionObservation(
+            hand=list(self.hand), table=[first_attack, second],
+            trump_suit="к", trump_rank="к", opponent_count=4,
+            opponent_count_confidence=0.95, frame_sequence=2,
+        ))
+        self.assertEqual(len(state.table), 2)
+        self.assertEqual(state.attacker, "opponent")
+        self.assertEqual(state.defender, "you")
+        self.assertEqual(state.phase, "defend")
+        self.assertEqual(state.table[1].attack, Card("7", "б"))
+
+
+    def test_defender_is_offered_cover_transfer_and_pickup_choices(self):
+        attack = CardObservation(Card("6", "п"), 0.95, (500, 300, 560, 420), None)
+        self.controller.update_observation(VisionObservation(
+            hand=list(self.hand), table=[attack],
+            trump_suit="к", trump_rank="к", opponent_count=5,
+            opponent_count_confidence=0.95, frame_sequence=1,
+        ))
+        state = self.controller.initialize(
+            trump_rank="к", opponent_count=5, deck_size=36,
+            deck_count=12, variant="transfer", attacker="opponent",
+        )
+        actions = {item.action for item in recommend(state)}
+        self.assertTrue({"defend", "transfer", "take"}.issubset(actions), actions)
+
+        # Once the open card is covered, Bito becomes an explicit action.
+        state.table[0].defense = Card("8", "п")
+        state.phase = "after_defense"
+        actions = {item.action for item in recommend(state)}
+        self.assertIn("pass", actions)
+
+    def test_bito_advances_round_and_ignores_stale_table_frames(self):
+        attack = CardObservation(Card("6", "п"), 0.95, (500, 300, 560, 420), None)
+        defense = CardObservation(Card("8", "п"), 0.95, (570, 300, 630, 420), None)
+        self.controller.update_observation(VisionObservation(
+            hand=list(self.hand), table=[attack],
+            trump_suit="к", trump_rank="к", opponent_count=5,
+            opponent_count_confidence=0.95, frame_sequence=1,
+        ))
+        state = self.controller.initialize(
+            trump_rank="к", opponent_count=5, deck_size=36,
+            deck_count=12, variant="throw", attacker="opponent",
+        )
+        state.table[0].defense = defense.card
+        state.phase = "after_defense"
+        previous_round = state.round_number
+        self.controller.confirm_pass()
+        self.assertEqual(state.round_number, previous_round + 1)
+        self.assertEqual(state.table, [])
+        self.assertEqual(state.phase, "attack")
+        self.assertTrue(self.controller._awaiting_table_clear)
+
+        self.controller.update_observation(VisionObservation(
+            hand=list(self.hand), table=[attack, defense],
+            trump_suit="к", trump_rank="к", opponent_count=5,
+            opponent_count_confidence=0.95, frame_sequence=2,
+        ))
+        self.assertEqual(state.table, [])
+        self.assertEqual(state.attacker, "you")
+        self.assertTrue(self.controller._awaiting_table_clear)
+
+        self.controller.update_observation(VisionObservation(
+            hand=list(self.hand), table=[],
+            trump_suit="к", trump_rank="к", opponent_count=5,
+            opponent_count_confidence=0.95, frame_sequence=3,
+        ))
+        self.assertFalse(self.controller._awaiting_table_clear)
+        self.assertEqual(state.table, [])
+
+
 class ScreenshotCalibrationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.bank = GlyphTemplateBank()
 
+    @unittest.skipUnless((Path(__file__).resolve().parents[1] / "screenshots").is_dir(), "screenshot fixtures removed from repository")
     def test_calibrates_opponent_counter_glyph_components(self):
         image_path = Path(__file__).resolve().parents[1] / "screenshots" / "3.jpg"
         frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
@@ -197,6 +288,7 @@ class ScreenshotCalibrationTests(unittest.TestCase):
             rank, confidence = self.bank.classify_rank(view)
             print("SCREEN_3_COUNTER_WHOLE", angle, rank, round(float(confidence), 3))
 
+    @unittest.skipUnless((Path(__file__).resolve().parents[1] / "screenshots").is_dir(), "screenshot fixtures removed from repository")
     def test_reads_opponent_count_from_uploaded_screen_3(self):
         image_path = Path(__file__).resolve().parents[1] / "screenshots" / "3.jpg"
         frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
@@ -204,6 +296,7 @@ class ScreenshotCalibrationTests(unittest.TestCase):
         count, confidence = detect_opponent_card_count(frame, self.bank)
         print("SCREEN_3_OPPONENT_COUNT", count, round(confidence, 3))
         self.assertEqual(count, 5)
+
 
 
 if __name__ == "__main__":

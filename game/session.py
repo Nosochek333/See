@@ -171,7 +171,7 @@ def apply_command(state: GameState, command: ParsedCommand, draw_input=None) -> 
     actor = command.actor or state.current_player
     # The attacker may add cards while the defender is still deciding.
     # This is the one legal action that can belong to a non-current player.
-    attacker_throw_during_defense = action == "attack" and state.phase == "defend" and actor == state.attacker
+    attacker_throw_during_defense = action in {"attack", "transfer"} and state.phase == "defend" and actor == state.attacker
     if not attacker_throw_during_defense:
         _actor_must_be_current(state, actor)
 

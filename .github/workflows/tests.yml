@@ -2,7 +2,13 @@ name: tests
 
 on:
   push:
-    branches: [main, multicore-v0.1.6]
+    branches:
+      - main
+      - multicore-v0.1.6
+      - v0.4.0-hybrid-contour-tracking
+      - v0.5.0-hand-table-detection
+      - v0.6.0-table-tracking-advisor
+      - v0.7.0-zones-ocr-table-flow
   pull_request:
     branches: [main]
 
@@ -18,3 +24,16 @@ jobs:
         run: python -m pip install -r requirements.txt
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
+      - name: Create project folder and package it
+        run: |
+          mkdir -p "$RUNNER_TEMP/See_v0.8.0"
+          tar --exclude=.git --exclude='*/__pycache__' --exclude='*.pyc' --exclude=debug --exclude=logs -cf - . | tar -xf - -C "$RUNNER_TEMP/See_v0.8.0"
+          cd "$RUNNER_TEMP"
+          zip -qr "$GITHUB_WORKSPACE/See_v0.8.0.zip" See_v0.8.0
+      - name: Upload tested archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: See-v0.8.0
+          path: See_v0.8.0.zip
+          if-no-files-found: error
+          retention-days: 7

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import configparser
+import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,7 +23,44 @@ class VisionConfig:
     show_confidence: bool = True
     show_boxes: bool = True
     debug_directory: str = "debug"
-    advisor_enabled: bool = False
+    advisor_enabled: bool = True
+    # Normalized rectangles: x1, y1, x2, y2 in the captured frame.
+    hand_zone: tuple[float, float, float, float] = (0.08, 0.68, 0.92, 0.95)
+    table_zone: tuple[float, float, float, float] = (0.08, 0.28, 0.92, 0.68)
+    zones_custom: bool = False
+    zones_path: str = "zones.json"
+
+
+DEFAULT_HAND_ZONE = (0.08, 0.68, 0.92, 0.95)
+DEFAULT_TABLE_ZONE = (0.08, 0.28, 0.92, 0.68)
+
+
+def _normalize_zone(value, default):
+    try:
+        if len(value) != 4:
+            return default
+        x1, y1, x2, y2 = (float(item) for item in value)
+        x1 = max(0.0, min(0.95, x1))
+        y1 = max(0.0, min(0.95, y1))
+        x2 = max(x1 + 0.05, min(1.0, x2))
+        y2 = max(y1 + 0.05, min(1.0, y2))
+        return (x1, y1, x2, y2)
+    except (TypeError, ValueError):
+        return default
+
+
+def save_zones(path: Path | str, hand_zone, table_zone) -> None:
+    """Atomically persist the editable hand/table rectangles as normalized coordinates."""
+    destination = Path(path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "version": 1,
+        "hand": list(_normalize_zone(hand_zone, DEFAULT_HAND_ZONE)),
+        "table": list(_normalize_zone(table_zone, DEFAULT_TABLE_ZONE)),
+    }
+    temporary = destination.with_suffix(destination.suffix + ".tmp")
+    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(temporary, destination)
 
 
 def load_config(path: Path) -> VisionConfig:
@@ -51,6 +90,19 @@ def load_config(path: Path) -> VisionConfig:
         value = str(section.get(key, str(default))).strip().lower()
         return value in {"1", "true", "yes", "on"}
 
+    zones_path = path.with_name("zones.json")
+    hand_zone = DEFAULT_HAND_ZONE
+    table_zone = DEFAULT_TABLE_ZONE
+    zones_custom = False
+    if zones_path.is_file():
+        try:
+            zone_data = json.loads(zones_path.read_text(encoding="utf-8"))
+            hand_zone = _normalize_zone(zone_data.get("hand"), DEFAULT_HAND_ZONE)
+            table_zone = _normalize_zone(zone_data.get("table"), DEFAULT_TABLE_ZONE)
+            zones_custom = True
+        except (OSError, ValueError, TypeError, AttributeError):
+            hand_zone, table_zone, zones_custom = DEFAULT_HAND_ZONE, DEFAULT_TABLE_ZONE, False
+
     return VisionConfig(
         capture_interval_ms=get_int(screen, "capture_interval_ms", 16, 5, 2000),
         processing_width=get_int(screen, "processing_width", 1100, 480, 1920),
@@ -65,5 +117,9 @@ def load_config(path: Path) -> VisionConfig:
         show_confidence=get_bool(overlay, "show_confidence", True),
         show_boxes=get_bool(overlay, "show_boxes", True),
         debug_directory=str(overlay.get("debug_directory", "debug")),
-        advisor_enabled=get_bool(advisor, "enabled", False),
+        advisor_enabled=get_bool(advisor, "enabled", True),
+        hand_zone=hand_zone,
+        table_zone=table_zone,
+        zones_custom=zones_custom,
+        zones_path=str(zones_path),
     )

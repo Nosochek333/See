@@ -1,4 +1,5 @@
 import unittest
+import tempfile
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 
@@ -7,7 +8,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from engine.card_recognizer import CardRecognizer, warp_card
-from engine.config import VisionConfig
+from engine.config import VisionConfig, load_config, save_zones
 from engine.detector import CandidateAnalysis, CardDetection, PreparedAnalysis, ScreenCardDetector
 from engine.template_bank import GlyphTemplateBank, RANK_CLASSES, SUIT_GLYPHS
 
@@ -41,6 +42,27 @@ class VisionTests(unittest.TestCase):
         self.assertTrue(trump.get("detected"), msg=f"Trump was not detected: {trump}")
         self.assertEqual((trump.get("rank"), trump.get("suit")), ("9", "C"), msg=str(trump))
         self.assertGreaterEqual(float(trump.get("rank_confidence", 0.0)), 0.55)
+
+    @unittest.skipUnless((Path(__file__).resolve().parents[1] / "screenshots").is_dir(), "screenshot fixtures removed from repository")
+    def test_uploaded_latest_screenshot_separates_hand_and_central_table(self):
+        image_path = Path(__file__).resolve().parents[1] / "screenshots" / "image.png"
+        if not image_path.is_file():
+            self.skipTest("latest uploaded screenshot is downloaded by CI")
+        frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+        self.assertIsNotNone(frame)
+        detector = ScreenCardDetector(CardRecognizer(self.bank), VisionConfig())
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            detections, diagnostics, _debug = detector.analyze(frame, executor=executor)
+        hand = [(item.rank, item.suit) for item in detections if item.zone == "hand"]
+        table = [(item.rank, item.suit) for item in detections if item.zone == "table"]
+        # Live screenshots can be captured mid-round with cards partly covered.
+        # Keep the six-card target explicit without fabricating a hidden card.
+        self.assertGreaterEqual(len(hand), 5)
+        self.assertLessEqual(len(hand), 6)
+        self.assertGreaterEqual(len(table), 1)
+        self.assertEqual(diagnostics["zones"]["hand"], len(hand))
+        self.assertEqual(diagnostics["fan_index"]["expected_hand_cards"], 6)
+        self.assertEqual(len(detections), len(hand) + len(table))
 
     def test_pair_assignment_chooses_two_compatible_pairs_over_one_greedy_pair(self):
         options = [
@@ -554,8 +576,9 @@ class VisionTests(unittest.TestCase):
         detector = ScreenCardDetector.__new__(ScreenCardDetector)
         detector.config = VisionConfig()
         detector._detect_fan_indices = (
-            lambda _frame, _bounds, _existing, executor=None:
+            lambda _frame, _bounds, _existing, executor=None, search_zone="hand":
             ([first, second], fan_diag, {"fan_components": np.zeros((220, 240), np.uint8)})
+            if search_zone == "hand" else ([], {"zone": "table", "accepted": 0}, {})
         )
         now = 1.0
         prepared = PreparedAnalysis(
@@ -748,6 +771,103 @@ class VisionTests(unittest.TestCase):
                 self.assertEqual(len(detections), 1)
                 self.assertEqual(detections[0].rank, "10")
                 self.assertEqual(detections[0].suit, "H")
+
+
+    def test_detects_overlapped_central_table_cards_from_exposed_indices(self):
+        fonts = self.bank.discover_fonts(limit=90)
+        font_path = next((p for p in fonts if p.name == "DejaVuSans.ttf"), fonts[0])
+        font = ImageFont.truetype(str(font_path), 36)
+        canvas = Image.new("RGB", (1200, 900), (30, 95, 55))
+        cards = [
+            ("6", "♥", -14), ("A", "♥", -8), ("6", "♦", -3),
+            ("J", "♦", 3), ("A", "♦", 8), ("8", "♣", 14),
+        ]
+        for index, (rank, suit, angle) in enumerate(cards):
+            ink = (205, 15, 15) if suit in "♥♦" else (15, 15, 15)
+            card = Image.new("RGB", (112, 86), (250, 250, 250))
+            draw = ImageDraw.Draw(card)
+            draw.rectangle((1, 1, 110, 84), outline=(10, 10, 10), width=2)
+            draw.text((6, 3), rank, font=font, fill=ink)
+            draw.text((40, 3), suit, font=font, fill=ink)
+            exposed_strip = card.crop((0, 0, 112, 66))
+            rotated = exposed_strip.rotate(
+                angle, resample=Image.Resampling.BICUBIC,
+                expand=True, fillcolor=(30, 95, 55),
+            )
+            canvas.paste(rotated, (190 + index * 82, 360 + index * 2))
+
+        frame = cv2.cvtColor(np.asarray(canvas), cv2.COLOR_RGB2BGR)
+        detector = ScreenCardDetector(
+            CardRecognizer(self.bank),
+            VisionConfig(processing_width=1100, min_card_area=1800, max_candidates=32),
+        )
+        found, diagnostics, _masks = detector._detect_fan_indices(
+            frame, [0, 1200], [], search_zone="table"
+        )
+        expected = {
+            ("6", "H"), ("A", "H"), ("6", "D"),
+            ("J", "D"), ("A", "D"), ("8", "C"),
+        }
+        self.assertEqual(
+            {(item.rank, item.suit) for item in found},
+            expected,
+            msg=f"found={[(item.rank, item.suit) for item in found]}; diag={diagnostics}",
+        )
+        self.assertEqual(len(found), 6)
+        self.assertTrue(all(item.zone == "table" for item in found))
+        self.assertEqual(diagnostics["zone"], "table")
+
+
+    def test_suit_classifier_keeps_colour_family_and_rejects_blank_crops(self):
+        font_path = next(
+            (path for path in self.bank.discover_fonts(limit=90) if path.name == "DejaVuSans.ttf"),
+            None,
+        )
+        self.assertIsNotNone(font_path)
+        font = ImageFont.truetype(str(font_path), 52)
+        recognizer = CardRecognizer(self.bank)
+        expected_families = {"S": {"S", "C"}, "C": {"S", "C"}, "H": {"H", "D"}, "D": {"H", "D"}}
+        for suit, glyph in SUIT_GLYPHS.items():
+            with self.subTest(suit=suit):
+                colour = (205, 15, 15) if suit in {"H", "D"} else (15, 15, 15)
+                image = Image.new("RGB", (96, 96), (250, 250, 250))
+                ImageDraw.Draw(image).text((12, 12), glyph, font=font, fill=colour)
+                bgr = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
+                found, confidence, _ratio = recognizer._classify_suit_crop(bgr)
+                self.assertIn(found, expected_families[suit])
+                self.assertNotEqual(found, "?")
+                self.assertGreater(confidence, 0.0)
+
+        blank = np.full((48, 48, 3), 255, dtype=np.uint8)
+        self.assertIsNone(recognizer._color_family(blank))
+        self.assertEqual(recognizer._classify_suit_crop(blank)[0], "?")
+
+    def test_detector_hand_and_table_zones_are_editable_and_persisted(self):
+        detector = ScreenCardDetector(CardRecognizer(self.bank), VisionConfig())
+        default_rects = detector.get_zone_rectangles((1080, 1920, 3))
+        self.assertEqual(default_rects["hand"][1], 734)
+        self.assertEqual(default_rects["table"][1], 302)
+
+        zones = detector.set_zones(
+            hand_zone=(0.10, 0.70, 0.90, 0.96),
+            table_zone=(0.15, 0.22, 0.85, 0.62),
+        )
+        rects = detector.get_zone_rectangles((1080, 1920, 3))
+        self.assertEqual(zones["hand"], (0.10, 0.70, 0.90, 0.96))
+        self.assertEqual(rects["hand"], (192, 756, 1728, 1037))
+        self.assertEqual(rects["table"], (288, 238, 1632, 670))
+        self.assertEqual(detector.zone_for_point(400, 900, (1080, 1920, 3)), "hand")
+        self.assertEqual(detector.zone_for_point(400, 400, (1080, 1920, 3)), "table")
+        self.assertIsNone(detector.zone_for_point(30, 30, (1080, 1920, 3)))
+
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.ini"
+            zones_path = Path(directory) / "zones.json"
+            save_zones(zones_path, zones["hand"], zones["table"])
+            loaded = load_config(config_path)
+            self.assertTrue(loaded.zones_custom)
+            self.assertEqual(loaded.hand_zone, zones["hand"])
+            self.assertEqual(loaded.table_zone, zones["table"])
 
 
 if __name__ == "__main__":

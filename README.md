@@ -1,4 +1,4 @@
-# Card Screen Vision + Durak AI v0.3.6
+# Card Screen Vision + Durak AI v0.8.0
 
 Два режима одной программы для локальной игры в «Дурака» без ставок:
 
@@ -47,12 +47,19 @@
 
 Если остаток колоды неизвестен, оценка выводится из числа карт в видимых зонах и может быть неточной из-за неизвестного сброса. Для точного расчёта укажи остаток вручную.
 
+## Гибридное обновление: распознавание и сопровождение
+
+Контурное сопровождение обновляется на каждом захваченном кадре. Полный детектор запускается сразу после освобождения OCR-потока — без искусственного лимита запусков в секунду. Пока распознаватель занят, хранится только самый свежий кадр. Резкие изменения сцены не вызывают отдельного внеочередного анализа: повторный полный проход и так запускается непрерывно по мере готовности потока. В диагностике F9 отдельно показаны tracking_fps и full_recognition_fps.
+
+## Разделение руки и стола
+
+Детектор веера ищет до шести непересекающихся пар «ранг + масть» в нижней зоне экрана. Найденные карты получают метку `hand`. Полные открытые карты в центральной зоне получают метку `table`. Мыслитель ходов получает эти зоны отдельно; число распознанных карт руки и недостающие карты отражаются в диагностике. Программа не подставляет выдуманные карты, если индекс не удалось прочитать.
+
 ## Большой веер и качество распознавания
 
 Детектор веера анализирует индексную область у края карты, а не всю площадь карты. Для наклонённых карт проверяются горизонтальная и вертикальная геометрии пары «ранг + масть».
 
-На тестовом скриншоте \`3.jpg\` CI обнаруживает девять принятых карт веера и одну карту на столе. На исходном изображении видно около десяти карт в руке, поэтому некоторые индексы при сильном перекрытии всё ещё могут пропускаться или распознаваться неоднозначно. Перед нажатием **СФОРМИРОВАТЬ ПОЗИЦИЮ** обязательно проверь список карт. В панели показывается предупреждение о низкоуверенных символах; не считай рекомендацию точной, если рука распознана неверно.
-
+В целевой игре рука обычно содержит шесть карт. Веерный алгоритм ограничивает итоговое глобальное сопоставление шестью парами, но при плохой видимости может вернуть меньше шести. В таком случае мыслитель показывает предупреждение о неполной руке, а не подставляет отсутствующие карты. Карты из нижней зоны маркируются как `hand`, а открытые карты в центральной зоне — как `table`.
 На \`3.jpg\` тесты подтверждают:
 - счётчик соперника: **5 карт** (уверенность около 70%);
 - открытый козырь: **король бубен** (ранг около 70%, масть около 65%).
@@ -82,3 +89,32 @@ start.bat         запуск в Windows
 ```
 
 Контрольный снимок `screenshots/000.jpg` проверяется автоматически: тест требует распознать все шесть карт руки, включая крайнюю правую даму крестей, и козырь девятку крестей.
+
+
+## v0.6.0 — stable contour tracking and table overlap recognition
+
+- Optical-flow boxes use forward/backward validation and a multi-point motion consensus to prevent frame-to-frame drift.
+- Partially covered table cards are detected from their exposed rank/suit index in a dedicated central ROI, independently from the player's lower hand fan.
+- The advisor infers an opponent transfer when a second visible same-rank table card appears while the opponent is defending in transfer mode.
+- Recognition confidence percentages are no longer shown beside detected cards or the trump label.
+- The Durak AI recommendation panel has a cleaner dark theme, hover feedback, and a subtle animated recommendation accent.
+
+
+## v0.7.0 — suit validation, zone editor and table flow
+
+- Suit recognition now has a strict red/black ink-family gate. A red symbol can only be classified as hearts/diamonds, and a black symbol as spades/clubs; a blank or colour-ambiguous crop is left unknown instead of being assigned to the opposite colour family.
+- The calibrated OCR pipeline is retained for full cards and exposed fan indices. Standard full-card rank tests cover 10 and face cards; very small or hidden corner fragments can still remain ambiguous and should be checked in the zone preview.
+- The hand and table are separate editable rectangles. Press **F11** to edit: green is the hand, red is the table; drag a rectangle to move it and drag a corner to resize it. Press F11 again to save to `zones.json`. Saved zones are loaded on the next launch.
+- The advisor lists legal attack/defend, transfer, pickup and Bito choices. The Bito button is enabled when all visible attacks have been covered; after confirmation, stale table frames are ignored until the table clears.
+- Transfer events appearing together in one screen update are processed as a batch, with a matching-rank transfer card handled before other table changes.
+
+
+## Профиль нового интерфейса Durak.click
+
+Для текущего проекта используется горизонтальная рука с прямыми картами на тёмном фоне. Зоны по умолчанию задаются в `zones.json`: нижняя центральная полоса — ваша рука, центральная область — карты на столе. Их можно менять клавишей `F11`.
+
+Распознавание карт работает по полным прямоугольникам и по видимым индексам. Поиск индексов больше не требует обнаружения зелёного сукна: для нового интерфейса проверяется граница между светлой поверхностью карты и тёмным фоном.
+
+В центральной части экрана распознаются подсказки интерфейса `Ваш ход!` и `Бейтесь!`, а ниже — наличие синей кнопки `Беру`. Это классификация известных визуальных сигналов, а не произвольное чтение любого текста. Когда подсказка однозначна, она помогает выбрать атакующего/защищающегося в модели партии. Неоднозначные состояния остаются на ручной проверке.
+
+Три эталонных кадра Durak.click находятся в `tests/fixtures/durak_click/` и проверяются отдельными регрессионными тестами.
