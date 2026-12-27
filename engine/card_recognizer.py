@@ -154,7 +154,7 @@ class CardRecognizer:
         suit, confidence = self.templates.classify_suit(crop, allowed=allowed_suits)
         return suit, confidence, red_ratio
 
-    def recognize(self, card_image: np.ndarray) -> CardRecognition:
+    def recognize(self, card_image: np.ndarray, *, profile: str = "standard") -> CardRecognition:
         """Recognize corner indices in both common card-index layouts.
 
         Newer web-game decks often put the rank in the upper-left and suit in
@@ -166,6 +166,36 @@ class CardRecognizer:
             return CardRecognition("?", "?", 0.0, 0.0, 0.0, 0)
 
         candidates: list[CardRecognition] = []
+
+        # Durak.click puts a large rank and suit pip in the centre of each
+        # otherwise flat card. The tiny corner index is visually secondary;
+        # reading the two large central glyphs is much more reliable and keeps
+        # the small corner print from contaminating the crop.
+        if profile == "durak_click":
+            for orientation in range(4):
+                oriented = np.rot90(card_image, orientation).copy()
+                oriented = cv2.resize(
+                    oriented, (200, 280), interpolation=cv2.INTER_CUBIC
+                )
+                central_rank_crop = oriented[42:145, 55:170]
+                central_suit_crop = oriented[135:270, 35:170]
+                rank, rank_confidence = self.templates.classify_rank(
+                    central_rank_crop
+                )
+                rank_family = self._color_family(central_rank_crop)
+                suit, suit_confidence, _ratio = self._classify_suit_crop(
+                    central_suit_crop,
+                    color_hint=rank_family or self._color_family(central_suit_crop),
+                )
+                candidates.append(CardRecognition(
+                    rank=rank,
+                    suit=suit,
+                    confidence=min(rank_confidence, suit_confidence),
+                    rank_confidence=rank_confidence,
+                    suit_confidence=suit_confidence,
+                    orientation=orientation,
+                ))
+
         for orientation in range(4):
             oriented = np.rot90(card_image, orientation).copy()
             oriented = cv2.resize(oriented, (200, 280), interpolation=cv2.INTER_CUBIC)

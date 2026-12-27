@@ -252,6 +252,7 @@ class ScreenshotCalibrationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.bank = GlyphTemplateBank()
 
+    @unittest.skipUnless((Path(__file__).resolve().parents[1] / "screenshots").is_dir(), "screenshot fixtures removed from repository")
     def test_calibrates_opponent_counter_glyph_components(self):
         image_path = Path(__file__).resolve().parents[1] / "screenshots" / "3.jpg"
         frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
@@ -287,6 +288,7 @@ class ScreenshotCalibrationTests(unittest.TestCase):
             rank, confidence = self.bank.classify_rank(view)
             print("SCREEN_3_COUNTER_WHOLE", angle, rank, round(float(confidence), 3))
 
+    @unittest.skipUnless((Path(__file__).resolve().parents[1] / "screenshots").is_dir(), "screenshot fixtures removed from repository")
     def test_reads_opponent_count_from_uploaded_screen_3(self):
         image_path = Path(__file__).resolve().parents[1] / "screenshots" / "3.jpg"
         frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)

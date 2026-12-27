@@ -1902,7 +1902,10 @@ class ScreenCardDetector:
                 "white_surface_ratio": round(white_ratio, 4),
             }, False, True
 
-        recognized = self.recognizer.recognize(warped)
+        recognized = self.recognizer.recognize(
+            warped,
+            profile="durak_click" if green_bounds_full is None else "standard",
+        )
         diagnostic["recognized_rank"] = recognized.rank
         diagnostic["recognized_suit"] = recognized.suit
         diagnostic["confidence"] = round(float(recognized.confidence), 4)
