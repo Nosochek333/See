@@ -13,6 +13,8 @@ class VisionConfig:
     min_card_area: int = 1800
     max_candidates: int = 32
     min_confidence: float = 0.60
+    # Full card/rank/suit recognition cadence; contour tracking runs on each captured frame.
+    recognition_interval_ms: int = 200
     # Worker groups run prepare -> geometry -> recognition concurrently.
     pipeline_workers_per_stage: int = 2
     pipeline_queue_size: int = 2
@@ -57,6 +59,7 @@ def load_config(path: Path) -> VisionConfig:
         min_card_area=get_int(screen, "min_card_area", 1800, 150, 100000),
         max_candidates=get_int(screen, "max_candidates", 32, 1, 100),
         min_confidence=get_float(screen, "min_confidence", 0.60, 0.05, 0.95),
+        recognition_interval_ms=get_int(screen, "recognition_interval_ms", 200, 50, 1000),
         pipeline_workers_per_stage=get_int(
             screen, "pipeline_workers_per_stage", 2, 1, 4
         ),

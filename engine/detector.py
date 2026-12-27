@@ -55,6 +55,177 @@ class ScreenCardDetector:
         self.recognizer = recognizer
         self.config = config
 
+        self._tracking_gray: np.ndarray | None = None
+        self._tracking_scale = 1.0
+
+    @staticmethod
+    def _tracking_view(frame: np.ndarray) -> tuple[np.ndarray, float]:
+        """Build a lightweight grayscale image for optical-flow contour tracking."""
+        height, width = frame.shape[:2]
+        scale = min(1.0, 960.0 / max(1, width))
+        if scale < 1.0:
+            tracking_frame = cv2.resize(
+                frame,
+                (max(1, int(round(width * scale))), max(1, int(round(height * scale)))),
+                interpolation=cv2.INTER_AREA,
+            )
+        else:
+            tracking_frame = frame
+        if tracking_frame.ndim == 2:
+            gray = tracking_frame
+        else:
+            gray = cv2.cvtColor(tracking_frame, cv2.COLOR_BGR2GRAY)
+        return gray, scale
+
+    def reset_tracking(self, frame: np.ndarray, detections: list[CardDetection] | None = None) -> None:
+        """Reset optical-flow history after a full recognition pass."""
+        if frame is None or frame.size == 0:
+            self._tracking_gray = None
+            self._tracking_scale = 1.0
+            return
+        self._tracking_gray, self._tracking_scale = self._tracking_view(frame)
+
+    def track_detections(
+        self, frame: np.ndarray, detections: list[CardDetection]
+    ) -> tuple[list[CardDetection], dict[str, Any]]:
+        """Update card quadrilaterals without re-reading rank or suit glyphs.
+
+        A small grayscale frame and sparse Lucas-Kanade flow keep this stage cheap.
+        The rank/suit anchor is tracked alongside the four corners so partially
+        overlapped fan cards do not depend on invisible outer card corners.
+        """
+        if frame is None or frame.size == 0:
+            return [], {
+                "tracked_cards": 0, "lost_cards": len(detections),
+                "scene_changed": True, "scene_change_ratio": 1.0,
+            }
+
+        gray, scale = self._tracking_view(frame)
+        previous = self._tracking_gray
+        if previous is None or previous.shape != gray.shape:
+            self._tracking_gray = gray
+            self._tracking_scale = scale
+            return list(detections), {
+                "tracked_cards": 0, "lost_cards": 0,
+                "scene_changed": True, "scene_change_ratio": 1.0,
+                "tracking_reset": True,
+            }
+
+        delta = cv2.absdiff(previous, gray)
+        changed_ratio = float(np.count_nonzero(delta > 24)) / float(max(1, delta.size))
+        self._tracking_gray = gray
+        self._tracking_scale = scale
+
+        if not detections:
+            return [], {
+                "tracked_cards": 0, "lost_cards": 0,
+                "scene_changed": changed_ratio >= 0.006,
+                "scene_change_ratio": round(changed_ratio, 6),
+            }
+
+        all_points: list[list[float]] = []
+        for detection in detections:
+            quad = np.asarray(detection.quad, dtype=np.float32).reshape(4, 2)
+            anchor = detection.anchor or (
+                (detection.bbox[0] + detection.bbox[2]) / 2.0,
+                (detection.bbox[1] + detection.bbox[3]) / 2.0,
+            )
+            points = np.vstack((
+                quad,
+                np.asarray([[anchor[0], anchor[1]]], dtype=np.float32),
+            ))
+            all_points.extend((points * scale).tolist())
+
+        tracked_points = status = errors = None
+        if all_points:
+            try:
+                tracked_points, status, errors = cv2.calcOpticalFlowPyrLK(
+                    previous,
+                    gray,
+                    np.asarray(all_points, dtype=np.float32).reshape(-1, 1, 2),
+                    None,
+                    winSize=(21, 21),
+                    maxLevel=2,
+                    criteria=(
+                        cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT,
+                        18,
+                        0.03,
+                    ),
+                )
+            except cv2.error:
+                tracked_points = status = errors = None
+
+        height, width = gray.shape[:2]
+        updated: list[CardDetection] = []
+        tracked_count = 0
+        lost_count = 0
+        for index, detection in enumerate(detections):
+            displacement = None
+            if tracked_points is not None and status is not None:
+                start = index * 5
+                end = start + 5
+                old_points = np.asarray(all_points[start:end], dtype=np.float32)
+                new_points = tracked_points[start:end, 0, :]
+                valid = status[start:end, 0].astype(bool)
+                if errors is not None:
+                    valid &= errors[start:end, 0] < 45.0
+                valid &= (
+                    (new_points[:, 0] >= 0) & (new_points[:, 0] < width)
+                    & (new_points[:, 1] >= 0) & (new_points[:, 1] < height)
+                )
+                if valid[4]:
+                    displacement = new_points[4] - old_points[4]
+                elif int(np.count_nonzero(valid[:4])) >= 3:
+                    displacement = np.median(
+                        new_points[:4][valid[:4]] - old_points[:4][valid[:4]],
+                        axis=0,
+                    )
+
+            if displacement is None:
+                if changed_ratio <= 0.0025:
+                    dx = dy = 0.0
+                else:
+                    lost_count += 1
+                    continue
+            else:
+                dx = float(displacement[0]) / scale
+                dy = float(displacement[1]) / scale
+                if abs(dx) > frame.shape[1] * 0.15 or abs(dy) > frame.shape[0] * 0.15:
+                    lost_count += 1
+                    continue
+
+            shift_x = int(round(dx))
+            shift_y = int(round(dy))
+            quad = tuple(
+                (int(round(point[0] + shift_x)), int(round(point[1] + shift_y)))
+                for point in detection.quad
+            )
+            x1, y1, x2, y2 = detection.bbox
+            bbox = (x1 + shift_x, y1 + shift_y, x2 + shift_x, y2 + shift_y)
+            anchor = (
+                (detection.anchor[0] + dx, detection.anchor[1] + dy)
+                if detection.anchor is not None else None
+            )
+            updated.append(CardDetection(
+                rank=detection.rank,
+                suit=detection.suit,
+                confidence=detection.confidence,
+                rank_confidence=detection.rank_confidence,
+                suit_confidence=detection.suit_confidence,
+                quad=quad,
+                bbox=bbox,
+                anchor=anchor,
+            ))
+            tracked_count += 1
+
+        return updated, {
+            "tracked_cards": tracked_count,
+            "lost_cards": lost_count,
+            "scene_changed": changed_ratio >= 0.006 or lost_count > 0,
+            "scene_change_ratio": round(changed_ratio, 6),
+        }
+
+
     @staticmethod
     def _select_non_conflicting_pairs(
         options: list[dict[str, Any]], *, max_states: int = 4096

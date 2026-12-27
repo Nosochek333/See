@@ -110,6 +110,15 @@ class CaptureWorker(threading.Thread):
         self._analyze_accepts_executor = self._accepts_executor(self._analyze)
         self._extract_accepts_executor = self._accepts_executor(self._extract)
         self._recognize_accepts_executor = self._accepts_executor(self._recognize)
+        self.recognition_interval = max(
+            0.05,
+            min(1.0, int(getattr(config, "recognition_interval_ms", 200) or 200) / 1000.0),
+        )
+        self._recognition_queue: queue.Queue[CapturedFrame] = queue.Queue(maxsize=1)
+        self._recognition_results: queue.Queue = queue.Queue(maxsize=1)
+        self._recognition_busy = threading.Event()
+        self._full_recognition_fps = 0.0
+        self._last_full_recognition_finished: float | None = None
 
         self.last_frame = None
         self.paused = False
@@ -140,7 +149,7 @@ class CaptureWorker(threading.Thread):
         self._completed_fps = 0.0
         self._last_completed_at: float | None = None
         self._queue_drops = {
-            "capture": 0, "prepare": 0, "geometry": 0,
+            "capture": 0, "prepare": 0, "geometry": 0, "recognition": 0,
         }
         self._threads: list[threading.Thread] = []
 
@@ -441,6 +450,211 @@ class CaptureWorker(threading.Thread):
                 self._candidate_queue.task_done()
         logger.info("Распознавание: рабочий поток %d остановлен", worker_index + 1)
 
+
+    def _hybrid_recognition_loop(self) -> None:
+        """Run expensive OCR independently; the tracking loop never waits for it."""
+        logger.info(
+            "Полное распознавание запущено: интервал не менее %.0f мс",
+            self.recognition_interval * 1000.0,
+        )
+        while not self.stop_event.is_set():
+            item = self._take(self._recognition_queue)
+            if item is None:
+                continue
+            started = time.perf_counter()
+            try:
+                if self._staged:
+                    prepared = self._prepare(item.shot.bgr)
+                    if self._extract_accepts_executor:
+                        candidate_frame = self._extract(prepared, executor=self._executor)
+                    else:
+                        candidate_frame = self._extract(prepared)
+                    if self._recognize_accepts_executor:
+                        detections, diagnostics, debug_masks = self._recognize(
+                            candidate_frame, executor=self._executor
+                        )
+                    else:
+                        detections, diagnostics, debug_masks = self._recognize(candidate_frame)
+                elif callable(self._analyze):
+                    if self._analyze_accepts_executor:
+                        detections, diagnostics, debug_masks = self._analyze(
+                            item.shot.bgr, executor=self._executor
+                        )
+                    else:
+                        detections, diagnostics, debug_masks = self._analyze(item.shot.bgr)
+                elif callable(self._detect):
+                    detections = self._detect(item.shot.bgr)
+                    diagnostics, debug_masks = {}, {}
+                else:
+                    raise RuntimeError("У детектора нет analyze() или detect()")
+
+                finished = time.perf_counter()
+                processing_ms = (finished - started) * 1000.0
+                with self._stats_lock:
+                    self._full_recognition_fps = self._smooth_rate(
+                        self._full_recognition_fps,
+                        self._last_full_recognition_finished,
+                        finished,
+                    )
+                    self._last_full_recognition_finished = finished
+                    full_fps = self._full_recognition_fps
+
+                self._offer_latest(
+                    self._recognition_results,
+                    (item, detections, diagnostics, debug_masks, processing_ms, full_fps),
+                    "recognition",
+                )
+            except Exception:
+                self._recognition_busy.clear()
+                logger.exception("Ошибка полного распознавания кадра #%d", item.sequence)
+            finally:
+                self._recognition_queue.task_done()
+        logger.info("Поток полного распознавания остановлен")
+
+    def _hybrid_tracking_loop(self) -> None:
+        """Publish a tracked contour overlay for every captured frame."""
+        detections: list[CardDetection] = []
+        latest_diagnostics: dict[str, Any] = {}
+        latest_masks: dict[str, np.ndarray] = {}
+        latest_full_sequence = -1
+        latest_full_ms = 0.0
+        latest_full_fps = 0.0
+        last_full_started: float | None = None
+        tracker_ready = False
+
+        logger.info(
+            "Контурное сопровождение активно; обновление кадров непрерывное, "
+            "полное распознавание — до %.1f раз/с",
+            1.0 / self.recognition_interval,
+        )
+        while not self.stop_event.is_set():
+            item = self._take(self._frame_queue)
+            if item is None:
+                continue
+            try:
+                recognition_update = None
+                while True:
+                    try:
+                        recognition_update = self._recognition_results.get_nowait()
+                    except queue.Empty:
+                        break
+
+                if recognition_update is not None:
+                    (
+                        source_item,
+                        recognized,
+                        recognized_diagnostics,
+                        recognized_masks,
+                        latest_full_ms,
+                        latest_full_fps,
+                    ) = recognition_update
+                    if source_item.sequence >= latest_full_sequence:
+                        detections = list(recognized)
+                        latest_diagnostics = recognized_diagnostics
+                        latest_masks = recognized_masks
+                        latest_full_sequence = source_item.sequence
+                        self.detector.reset_tracking(source_item.shot.bgr, detections)
+                        tracker_ready = True
+                    self._recognition_busy.clear()
+
+                started = time.perf_counter()
+                if not tracker_ready:
+                    self.detector.reset_tracking(item.shot.bgr, detections)
+                    tracker_ready = True
+                    tracking_stats = {
+                        "tracked_cards": 0, "lost_cards": 0,
+                        "scene_changed": True, "scene_change_ratio": 1.0,
+                        "tracking_reset": True,
+                    }
+                else:
+                    detections, tracking_stats = self.detector.track_detections(
+                        item.shot.bgr, detections
+                    )
+
+                now = time.monotonic()
+                elapsed_since_full = (
+                    float("inf") if last_full_started is None
+                    else now - last_full_started
+                )
+                urgent = bool(
+                    tracking_stats.get("scene_changed")
+                    or tracking_stats.get("lost_cards", 0) > 0
+                )
+                due = (
+                    last_full_started is None
+                    or elapsed_since_full >= self.recognition_interval
+                    or urgent
+                )
+                allowed = (
+                    last_full_started is None
+                    or elapsed_since_full >= self.recognition_interval
+                )
+                if due and allowed and not self._recognition_busy.is_set():
+                    self._recognition_busy.set()
+                    last_full_started = now
+                    try:
+                        self._recognition_queue.put_nowait(item)
+                    except queue.Full:
+                        self._recognition_busy.clear()
+
+                finished = time.perf_counter()
+                tracking_ms = (finished - started) * 1000.0
+                tracking_fps = self._update_completed_rate(finished)
+                stats = self._pipeline_stats()
+
+                diagnostics = dict(latest_diagnostics)
+                pipeline = dict(diagnostics.get("pipeline", {}))
+                pipeline.update({
+                    "mode": "contour_tracking",
+                    "capture_fps": round(item.capture_fps, 2),
+                    "tracking_fps": round(tracking_fps, 2),
+                    "full_recognition_fps": round(latest_full_fps, 2),
+                    "recognition_fps": round(latest_full_fps, 2),
+                    "full_recognition_interval_ms": round(self.recognition_interval * 1000.0, 1),
+                    "last_full_recognition_ms": round(latest_full_ms, 2),
+                    "last_full_recognition_sequence": latest_full_sequence,
+                    "recognition_busy": self._recognition_busy.is_set(),
+                    "recognition_queue_depth": self._recognition_queue.qsize(),
+                    "tracking_ms": round(tracking_ms, 3),
+                    "workers_per_stage": 1,
+                    "recognition_workers": self.recognition_workers,
+                    "queue_depths": {
+                        "capture": self._frame_queue.qsize(),
+                        "recognition": self._recognition_queue.qsize(),
+                    },
+                    "queue_drops": stats["queue_drops"],
+                    "frame_sequence": item.sequence,
+                    "pipeline_latency_ms": round(
+                        (finished - item.source.captured_at) * 1000.0, 2
+                    ),
+                })
+                diagnostics["pipeline"] = pipeline
+                diagnostics["tracking"] = dict(tracking_stats)
+
+                result = WorkerResult(
+                    detections=detections,
+                    frame=item.shot.bgr,
+                    origin_x=item.shot.origin_x,
+                    origin_y=item.shot.origin_y,
+                    fps=tracking_fps,
+                    diagnostics=diagnostics,
+                    debug_masks=latest_masks,
+                    capture_fps=item.capture_fps,
+                    processing_ms=tracking_ms,
+                    frame_sequence=item.sequence,
+                )
+                self._publish_latest(result)
+                if latest_full_sequence == item.sequence:
+                    self._log_diagnostics(result)
+                self._last_error = ""
+            except Exception as exc:
+                message = f"{type(exc).__name__}: {exc}"
+                if message != self._last_error:
+                    logger.exception("Ошибка контурного сопровождения кадра #%d", item.sequence)
+                    self._last_error = message
+            finally:
+                self._frame_queue.task_done()
+
     def _legacy_loop(self, worker_index: int) -> None:
         """Compatibility path for small integrations that expose only analyze/detect."""
         logger.info("Совместимый обработчик кадров %d запущен", worker_index + 1)
@@ -588,7 +802,28 @@ class CaptureWorker(threading.Thread):
         )
         threads: list[threading.Thread] = [capture_thread]
 
-        if self._staged:
+        if (
+            self._staged
+            and callable(getattr(self.detector, "reset_tracking", None))
+            and callable(getattr(self.detector, "track_detections", None))
+        ):
+            threads.append(threading.Thread(
+                target=self._hybrid_tracking_loop,
+                name="CardContourTracking",
+                daemon=True,
+            ))
+            threads.append(threading.Thread(
+                target=self._hybrid_recognition_loop,
+                name="CardFullRecognition",
+                daemon=True,
+            ))
+            logger.info(
+                "Гибридный режим: контуры обновляются на каждом кадре; "
+                "полное распознавание не чаще %.1f раз/с; OCR-пул=%d",
+                1.0 / self.recognition_interval,
+                self.recognition_workers,
+            )
+        elif self._staged:
             for index in range(self.stage_workers):
                 threads.append(threading.Thread(
                     target=self._prepare_loop,
