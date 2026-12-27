@@ -157,6 +157,35 @@ class AdvisorStateTests(unittest.TestCase):
         self.assertEqual(state.phase, "defend")
 
 
+    def test_detects_opponent_transfer_when_second_same_rank_table_card_appears(self):
+        first_attack = CardObservation(
+            Card("7", "п"), 0.95, (500, 300, 560, 420), (530, 320)
+        )
+        self.controller.update_observation(VisionObservation(
+            hand=list(self.hand), table=[first_attack],
+            trump_suit="к", trump_rank="к", opponent_count=5,
+            opponent_count_confidence=0.95, frame_sequence=1,
+        ))
+        state = self.controller.initialize(
+            trump_rank="к", opponent_count=5, deck_size=36,
+            deck_count=12, variant="transfer", attacker="you",
+        )
+        # The opponent is the defender in this position and transfers with
+        # another seven. The new card is visible to the right of the first.
+        second = CardObservation(
+            Card("7", "ч"), 0.95, (570, 300, 630, 420), (600, 320)
+        )
+        self.controller.update_observation(VisionObservation(
+            hand=list(self.hand), table=[first_attack, second],
+            trump_suit="к", trump_rank="к", opponent_count=4,
+            opponent_count_confidence=0.95, frame_sequence=2,
+        ))
+        self.assertEqual(len(state.table), 2)
+        self.assertEqual(state.attacker, "opponent")
+        self.assertEqual(state.defender, "you")
+        self.assertEqual(state.phase, "defend")
+        self.assertEqual(state.table[1].attack, Card("7", "ч"))
+
 class ScreenshotCalibrationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -206,34 +235,6 @@ class ScreenshotCalibrationTests(unittest.TestCase):
         self.assertEqual(count, 5)
 
 
-    def test_detects_opponent_transfer_when_second_same_rank_table_card_appears(self):
-        first_attack = CardObservation(
-            Card("7", "п"), 0.95, (500, 300, 560, 420), (530, 320)
-        )
-        self.controller.update_observation(VisionObservation(
-            hand=list(self.hand), table=[first_attack],
-            trump_suit="к", trump_rank="к", opponent_count=5,
-            opponent_count_confidence=0.95, frame_sequence=1,
-        ))
-        state = self.controller.initialize(
-            trump_rank="к", opponent_count=5, deck_size=36,
-            deck_count=12, variant="transfer", attacker="you",
-        )
-        # The opponent is the defender in this position and transfers with
-        # another seven. The new card is visible to the right of the first.
-        second = CardObservation(
-            Card("7", "ч"), 0.95, (570, 300, 630, 420), (600, 320)
-        )
-        self.controller.update_observation(VisionObservation(
-            hand=list(self.hand), table=[first_attack, second],
-            trump_suit="к", trump_rank="к", opponent_count=4,
-            opponent_count_confidence=0.95, frame_sequence=2,
-        ))
-        self.assertEqual(len(state.table), 2)
-        self.assertEqual(state.attacker, "opponent")
-        self.assertEqual(state.defender, "you")
-        self.assertEqual(state.phase, "defend")
-        self.assertEqual(state.table[1].attack, Card("7", "ч"))
 
 if __name__ == "__main__":
     unittest.main()

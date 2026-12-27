@@ -561,8 +561,9 @@ class VisionTests(unittest.TestCase):
         detector = ScreenCardDetector.__new__(ScreenCardDetector)
         detector.config = VisionConfig()
         detector._detect_fan_indices = (
-            lambda _frame, _bounds, _existing, executor=None:
+            lambda _frame, _bounds, _existing, executor=None, search_zone="hand":
             ([first, second], fan_diag, {"fan_components": np.zeros((220, 240), np.uint8)})
+            if search_zone == "hand" else ([], {"zone": "table", "accepted": 0}, {})
         )
         now = 1.0
         prepared = PreparedAnalysis(
