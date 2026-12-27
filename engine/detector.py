@@ -1188,44 +1188,8 @@ class ScreenCardDetector:
                 suit_box = suit_component["bbox"]
 
                 layouts: list[dict[str, Any]] = []
-                if native_widescreen:
-                    # The target game exposes its index on the LEFT edge. Most
-                    # cards have rank/suit side-by-side; strongly tilted or
-                    # partially covered cards can make the same index appear
-                    # vertical. Evaluate both local arrangements and let the
-                    # global one-component-per-glyph assignment resolve them.
-                    if 22.0 <= dx <= 82.0:
-                        horizontal_baseline = float(suit_box[3] - rank_box[3])
-                        horizontal_angle = float(
-                            np.degrees(np.arctan2(horizontal_baseline, dx))
-                        )
-                        horizontal_center_angle = float(
-                            np.degrees(np.arctan2(dy, dx))
-                        )
-                        horizontal_gap = float(suit_box[0] - rank_box[2])
-                        # The outermost card can expose a longer white index
-                        # strip because its left edge is covered by the fan.
-                        # Keep the wider allowance local to the far-right
-                        # pair; normal cards retain the original 34px limit.
-                        far_right_pair = (
-                            rx >= width * 0.50 and sx >= width * 0.50
-                        )
-                        maximum_horizontal_gap = 46.0 if far_right_pair else 34.0
-                        if (
-                            28.0 <= distance <= 80.0
-                            and abs(horizontal_angle) <= 42.0
-                            and -12.0 <= horizontal_gap <= maximum_horizontal_gap
-                        ):
-                            layouts.append({
-                                "layout": "horizontal",
-                                "angle": horizontal_angle,
-                                "center_angle": horizontal_center_angle,
-                                "baseline": horizontal_baseline,
-                                "gap": horizontal_gap,
-                            })
-                else:
-                    if not (22.0 <= dx <= 82.0):
-                        continue
+                far_right_pair = rx >= width * 0.50 and sx >= width * 0.50
+                if 22.0 <= dx <= 82.0:
                     horizontal_baseline = float(suit_box[3] - rank_box[3])
                     horizontal_angle = float(
                         np.degrees(np.arctan2(horizontal_baseline, dx))
@@ -1234,10 +1198,14 @@ class ScreenCardDetector:
                         np.degrees(np.arctan2(dy, dx))
                     )
                     horizontal_gap = float(suit_box[0] - rank_box[2])
+                    maximum_horizontal_gap = 46.0 if far_right_pair else 34.0
+                    minimum_horizontal_gap = -12.0 if native_widescreen else -28.0
                     if (
                         28.0 <= distance <= 80.0
                         and abs(horizontal_angle) <= 42.0
-                        and -28.0 <= horizontal_gap <= 56.0
+                        and minimum_horizontal_gap <= horizontal_gap <= (
+                            maximum_horizontal_gap if native_widescreen else 56.0
+                        )
                     ):
                         layouts.append({
                             "layout": "horizontal",
@@ -1245,6 +1213,34 @@ class ScreenCardDetector:
                             "center_angle": horizontal_center_angle,
                             "baseline": horizontal_baseline,
                             "gap": horizontal_gap,
+                        })
+
+                # Some cards expose rank ABOVE suit, particularly where a
+                # strong fan tilt turns the left corner into a vertical stack.
+                # This layout is required for 6♣ in screenshots/000.jpg and
+                # several edge cards whose two printed glyphs remain visible.
+                if abs(dy) >= 22.0 and abs(dx) <= 42.0:
+                    vertical_sign = 1.0 if dy >= 0.0 else -1.0
+                    vertical_angle = float(
+                        np.degrees(np.arctan2(-dx * vertical_sign, abs(dy)))
+                    )
+                    if dy >= 0.0:
+                        vertical_gap = float(suit_box[1] - rank_box[3])
+                    else:
+                        vertical_gap = float(rank_box[1] - suit_box[3])
+                    maximum_vertical_gap = 46.0 if far_right_pair else 38.0
+                    minimum_vertical_gap = -10.0 if native_widescreen else -18.0
+                    if (
+                        28.0 <= distance <= 82.0
+                        and abs(vertical_angle) <= 42.0
+                        and minimum_vertical_gap <= vertical_gap <= maximum_vertical_gap
+                    ):
+                        layouts.append({
+                            "layout": "vertical",
+                            "angle": vertical_angle,
+                            "center_angle": vertical_angle,
+                            "baseline": float(dx),
+                            "gap": vertical_gap,
                         })
                 if not layouts:
                     continue
@@ -1318,10 +1314,15 @@ class ScreenCardDetector:
                             # index edge. Permit only a tight far-right pair
                             # when the rank/suit gap is still on white paper.
                             right_edge_pair = (
-                                rank_component["center"][0] >= width * 0.50
-                                and suit_component["center"][0] >= width * 0.50
+                                far_right_pair
                                 and 30.0 <= distance <= 66.0
-                                and 6.0 <= horizontal_gap <= 46.0
+                                and (
+                                    6.0 <= horizontal_gap <= 46.0
+                                    or (
+                                        layout == "vertical"
+                                        and 4.0 <= horizontal_gap <= 46.0
+                                    )
+                                )
                                 and paper_bridge_ratio >= 0.25
                             )
                             if not right_edge_pair:
@@ -1339,9 +1340,14 @@ class ScreenCardDetector:
                     geometric_by_rank.setdefault(rank_index, []).append({
                         "rank_index": rank_index,
                         "far_right_pair": bool(
-                            rx >= width * 0.50 and sx >= width * 0.50
+                            far_right_pair
                             and 30.0 <= distance <= 66.0
                             and 6.0 <= horizontal_gap <= 46.0
+                            and paper_bridge_ratio >= 0.25
+                        ) or bool(
+                            far_right_pair and layout == "vertical"
+                            and 30.0 <= distance <= 66.0
+                            and 4.0 <= horizontal_gap <= 46.0
                             and paper_bridge_ratio >= 0.25
                         ),
                         "suit_index": suit_index,
