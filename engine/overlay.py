@@ -8,6 +8,7 @@ import queue
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 import tkinter as tk
 
 import cv2
