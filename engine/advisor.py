@@ -328,7 +328,8 @@ class DurakAdvisorController:
         table = [item.card for item in self.observation.table]
         # An explicit panel selection overrides imperfect/unsupported visual
         # detection; otherwise use the detected suit as before.
-        manual_suit = str(trump_suit or "").strip().split(maxsplit=1)[0]
+        manual_tokens = str(trump_suit or "").strip().split(maxsplit=1)
+        manual_suit = manual_tokens[0] if manual_tokens else ""
         trump_suit = _suit_to_engine(manual_suit) or self.observation.trump_suit
         rank = _rank_to_engine(trump_rank)
         if not hand:
