@@ -17,6 +17,49 @@ class VisionTests(unittest.TestCase):
     def setUpClass(cls):
         cls.bank = GlyphTemplateBank()
 
+    def test_durak_click_flat_card_rows_are_detected(self):
+        fixtures = {
+            "new.png": {
+                "hand": {"KH", "10H", "JC", "6D", "AS", "QS"},
+                "table": set(),
+            },
+            "screenshot-2026-12-27-22-52-33.png": {
+                "hand": {"KH", "10H", "JC", "6D", "AS", "QS"},
+                "table": {"7C"},
+            },
+            "screenshot-2026-12-27-22-52-47.png": {
+                "hand": {"KH", "10H", "7D", "6D", "AS", "QS"},
+                "table": set(),
+            },
+        }
+        root = Path(__file__).resolve().parents[1]
+        detector = ScreenCardDetector(CardRecognizer(self.bank), VisionConfig())
+
+        for filename, expected in fixtures.items():
+            with self.subTest(screenshot=filename):
+                image_path = root / filename
+                self.assertTrue(image_path.is_file(), f"Missing fixture: {filename}")
+                frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+                self.assertIsNotNone(frame, f"Could not load {filename}")
+                detections, diagnostics, _debug = detector.analyze(frame)
+                height = frame.shape[0]
+                hand = {
+                    f"{item.rank}{item.suit}" for item in detections
+                    if item.bbox[1] >= int(height * 0.68)
+                }
+                table = {
+                    f"{item.rank}{item.suit}" for item in detections
+                    if height * 0.20 <= (item.bbox[1] + item.bbox[3]) * 0.5 <= height * 0.68
+                }
+                self.assertEqual(
+                    hand, expected["hand"],
+                    msg=f"{filename}: hand={sorted(hand)}; diagnostics={diagnostics.get('recognized')}",
+                )
+                self.assertEqual(
+                    table, expected["table"],
+                    msg=f"{filename}: table={sorted(table)}; diagnostics={diagnostics.get('recognized')}",
+                )
+
 
     @unittest.skipUnless((Path(__file__).resolve().parents[1] / "screenshots").is_dir(), "screenshot fixtures removed from repository")
     def test_screen_000_detects_all_six_hand_cards_and_exposed_trump(self):
