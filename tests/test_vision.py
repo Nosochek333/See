@@ -757,5 +757,50 @@ class VisionTests(unittest.TestCase):
                 self.assertEqual(detections[0].suit, "H")
 
 
+    def test_detects_overlapped_central_table_cards_from_exposed_indices(self):
+        fonts = self.bank.discover_fonts(limit=90)
+        font_path = next((p for p in fonts if p.name == "DejaVuSans.ttf"), fonts[0])
+        font = ImageFont.truetype(str(font_path), 36)
+        canvas = Image.new("RGB", (1200, 900), (30, 95, 55))
+        cards = [
+            ("6", "♥", -14), ("A", "♥", -8), ("6", "♦", -3),
+            ("J", "♦", 3), ("A", "♦", 8), ("8", "♣", 14),
+        ]
+        for index, (rank, suit, angle) in enumerate(cards):
+            ink = (205, 15, 15) if suit in "♥♦" else (15, 15, 15)
+            card = Image.new("RGB", (112, 86), (250, 250, 250))
+            draw = ImageDraw.Draw(card)
+            draw.rectangle((1, 1, 110, 84), outline=(10, 10, 10), width=2)
+            draw.text((6, 3), rank, font=font, fill=ink)
+            draw.text((40, 3), suit, font=font, fill=ink)
+            exposed_strip = card.crop((0, 0, 112, 66))
+            rotated = exposed_strip.rotate(
+                angle, resample=Image.Resampling.BICUBIC,
+                expand=True, fillcolor=(30, 95, 55),
+            )
+            # Cards overlap, but each left index strip remains exposed.
+            canvas.paste(rotated, (190 + index * 82, 360 + index * 2))
+
+        frame = cv2.cvtColor(np.asarray(canvas), cv2.COLOR_RGB2BGR)
+        detector = ScreenCardDetector(
+            CardRecognizer(self.bank),
+            VisionConfig(processing_width=1100, min_card_area=1800, max_candidates=32),
+        )
+        found, diagnostics, _masks = detector._detect_fan_indices(
+            frame, [0, 1200], [], search_zone="table"
+        )
+        expected = {
+            ("6", "H"), ("A", "H"), ("6", "D"),
+            ("J", "D"), ("A", "D"), ("8", "C"),
+        }
+        self.assertEqual(
+            {(item.rank, item.suit) for item in found},
+            expected,
+            msg=f"found={[(item.rank, item.suit) for item in found]}; diag={diagnostics}",
+        )
+        self.assertEqual(len(found), 6)
+        self.assertTrue(all(item.zone == "table" for item in found))
+        self.assertEqual(diagnostics["zone"], "table")
+
 if __name__ == "__main__":
     unittest.main()
