@@ -205,10 +205,6 @@ def extract_vision_observation(result, templates=None) -> VisionObservation:
         observation.warnings.append(
             f"В руке распознано {len(observation.hand)} из 6 карт. Проверьте веер перед расчётом хода."
         )
-    elif any(item.confidence < 0.72 for item in observation.hand):
-        observation.warnings.append(
-            "Есть карты с низкой уверенностью. Проверьте достоинство и масть каждой карты."
-        )
     return observation
 
 
@@ -404,7 +400,15 @@ class DurakAdvisorController:
                 continue
             action = "attack"
             if state.phase == "defend" and state.defender == "opponent":
-                action = "defend"
+                # In transfer mode, a same-rank card appearing as the second
+                # (or later) table card is a transfer, not an ordinary cover.
+                visible_count = len(observed_table)
+                is_transfer = (
+                    state.variant == "transfer"
+                    and visible_count >= 2
+                    and any(card.rank == item.rank for item in state.table_cards)
+                )
+                action = "transfer" if is_transfer else "defend"
             self._apply_visible_action("opponent", action, card)
 
         # Additions to our hand usually represent a draw. Reconcile only cards
@@ -508,8 +512,8 @@ class DurakAdvisorPanel:
         self._last_sequence = -1
         self.window = tk.Toplevel(overlay_root)
         self.window.title("Durak AI — лучший ход")
-        self.window.geometry("360x740+8+80")
-        self.window.minsize(320, 560)
+        self.window.geometry("390x790+8+70")
+        self.window.minsize(340, 620)
         self.window.attributes("-topmost", True)
         self.window.attributes("-alpha", 0.94)
         self.window.configure(bg="#101820")
@@ -526,19 +530,43 @@ class DurakAdvisorPanel:
         except Exception:
             logger.warning("Не удалось исключить панель Durak AI из захвата.", exc_info=True)
         self._build()
+        self._accent_phase = 0
+        self.window.after(180, self._animate_accent)
+
+    def _animate_accent(self) -> None:
+        """Subtle pulse on the recommendation card; never blocks vision updates."""
+        try:
+            if not self.window.winfo_exists():
+                return
+            palette = ("#1e8e70", "#2dbf91", "#48e0ad", "#2dbf91")
+            color = palette[self._accent_phase % len(palette)]
+            self._accent_phase += 1
+            if hasattr(self, "best_frame"):
+                self.best_frame.configure(highlightbackground=color)
+            if hasattr(self, "best_label"):
+                self.best_label.configure(fg=color)
+            self.window.after(420, self._animate_accent)
+        except tk.TclError:
+            return
+
+    @staticmethod
+    def _bind_button_hover(button, normal: str, hover: str) -> None:
+        button.configure(cursor="hand2")
+        button.bind("<Enter>", lambda _event: button.configure(bg=hover))
+        button.bind("<Leave>", lambda _event: button.configure(bg=normal))
 
     def _build(self) -> None:
-        bg = "#101820"
-        card_bg = "#1b2a34"
-        accent = "#36d399"
-        text = "#edf4f7"
-        muted = "#9bb0ba"
+        bg = "#0b1220"
+        card_bg = "#142333"
+        accent = "#42e6ad"
+        text = "#f3f8fc"
+        muted = "#9bb0c2"
 
         header = tk.Frame(self.window, bg=bg)
         header.pack(fill="x", padx=12, pady=(12, 4))
         tk.Label(
-            header, text="DURAK AI", bg=bg, fg=accent,
-            font=("Segoe UI", 17, "bold"),
+            header, text="✦ DURAK AI", bg=bg, fg=accent,
+            font=("Segoe UI", 19, "bold"),
         ).pack(anchor="w")
         tk.Label(
             header, text="Зрение + вероятностный расчёт", bg=bg, fg=muted,
@@ -548,7 +576,7 @@ class DurakAdvisorPanel:
         self.status_var = tk.StringVar(value=self.controller.status)
         tk.Label(
             self.window, textvariable=self.status_var, bg=card_bg, fg=text,
-            justify="left", wraplength=324, anchor="w", padx=9, pady=8,
+            justify="left", wraplength=348, anchor="w", padx=9, pady=8,
         ).pack(fill="x", padx=12, pady=7)
 
         self.hand_var = tk.StringVar(value="—")
@@ -571,7 +599,7 @@ class DurakAdvisorPanel:
             ).pack(anchor="w", padx=8, pady=(5, 0))
             tk.Label(
                 frame, textvariable=variable, bg=card_bg, fg=text,
-                justify="left", anchor="w", wraplength=318,
+                justify="left", anchor="w", wraplength=348,
                 font=("Segoe UI", 10, "bold"), padx=8, pady=4,
             ).pack(fill="x")
 
@@ -636,29 +664,36 @@ class DurakAdvisorPanel:
 
         actions = tk.Frame(self.window, bg=bg)
         actions.pack(fill="x", padx=12, pady=4)
-        tk.Button(
+        create_button = tk.Button(
             actions, text="СФОРМИРОВАТЬ ПОЗИЦИЮ",
-            command=self.initialize, bg="#18794e", fg="white",
+            command=self.initialize, bg="#16865e", fg="white",
             activebackground="#239b63", relief="flat",
-            font=("Segoe UI", 9, "bold"), pady=7,
-        ).pack(fill="x", pady=2)
-        tk.Button(
+            font=("Segoe UI", 9, "bold"), pady=8,
+        )
+        create_button.pack(fill="x", pady=3)
+        self._bind_button_hover(create_button, "#16865e", "#20a879")
+        reset_button = tk.Button(
             actions, text="СБРОСИТЬ ПОЗИЦИЮ",
-            command=self.reset, bg="#263640", fg=text,
-            activebackground="#334a57", relief="flat", pady=5,
-        ).pack(fill="x", pady=2)
+            command=self.reset, bg="#26394a", fg=text,
+            activebackground="#334a57", relief="flat", pady=6,
+        )
+        reset_button.pack(fill="x", pady=3)
+        self._bind_button_hover(reset_button, "#26394a", "#354e62")
 
         best = tk.LabelFrame(
-            self.window, text="ЛУЧШИЙ ХОД", bg=card_bg, fg=accent,
-            font=("Segoe UI", 10, "bold"), bd=1, relief="groove",
+            self.window, text="✦ ЛУЧШИЙ ХОД", bg=card_bg, fg=accent,
+            font=("Segoe UI", 10, "bold"), bd=0, relief="flat",
+            highlightthickness=2, highlightbackground="#1e8e70",
         )
         best.pack(fill="both", expand=True, padx=12, pady=7)
+        self.best_frame = best
         self.best_var = tk.StringVar(value="Позиция ещё не сформирована.")
-        tk.Label(
+        self.best_label = tk.Label(
             best, textvariable=self.best_var, bg=card_bg, fg=accent,
-            justify="left", anchor="nw", wraplength=318,
-            font=("Segoe UI", 13, "bold"), padx=9, pady=8,
-        ).pack(fill="x")
+            justify="left", anchor="nw", wraplength=348,
+            font=("Segoe UI", 14, "bold"), padx=11, pady=10,
+        )
+        self.best_label.pack(fill="x")
         self.explanation_var = tk.StringVar(value="")
         tk.Label(
             best, textvariable=self.explanation_var, bg=card_bg, fg=text,
@@ -755,8 +790,6 @@ class DurakAdvisorPanel:
                     trump_text = f"{rank}{obs.trump_suit}"
             else:
                 trump_text = f"МАСТЬ: {obs.trump_suit}"
-            if obs.trump_confidence:
-                trump_text += f"  ({obs.trump_confidence * 100:.0f}%)"
         self.trump_var.set(trump_text)
         if obs.trump_rank and self.trump_rank_var.get() == "?":
             self.trump_rank_var.set(obs.trump_rank)

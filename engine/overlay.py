@@ -287,8 +287,6 @@ class OverlayApp:
             if not self.show_labels:
                 continue
             label = self.language.card_name(detection.rank, detection.suit)
-            if self.config.show_confidence:
-                label += f"  {detection.confidence * 100:.0f}%"
             x1 = max(2, min(p[0] for p in quad))
             y1 = max(2, min(p[1] for p in quad) - 25)
             text_id = self.canvas.create_text(
