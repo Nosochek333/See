@@ -102,6 +102,7 @@ class ScreenCardDetector:
             # Keep the older 4:3 test fixtures calibrated. Native 16:9 captures
             # and every user-adjusted configuration use the saved rectangle.
             if not custom and not native_widescreen:
+                x1, x2 = 0.0, 1.0
                 y1 = 0.57 if name == "hand" else 0.30
             rectangles[name] = (
                 max(0, min(width - 1, int(round(x1 * width)))),
