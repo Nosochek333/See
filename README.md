@@ -102,8 +102,8 @@ start.bat         запуск в Windows
 
 ## v0.7.0 — suit validation, zone editor and table flow
 
-- Suit recognition now uses a strict red/black ink family gate and a contour-shape vote to distinguish hearts/diamonds and spades/clubs. Blank or ambiguous crops remain unknown instead of being assigned to the wrong colour family.
-- The exposed-index detector accepts thinner strokes and joins the two glyphs of a ten across a slightly larger gap. Face-card prefix recovery covers J/Q/K/A.
+- Suit recognition now has a strict red/black ink-family gate. A red symbol can only be classified as hearts/diamonds, and a black symbol as spades/clubs; a blank or colour-ambiguous crop is left unknown instead of being assigned to the opposite colour family.
+- The calibrated OCR pipeline is retained for full cards and exposed fan indices. Standard full-card rank tests cover 10 and face cards; very small or hidden corner fragments can still remain ambiguous and should be checked in the zone preview.
 - The hand and table are separate editable rectangles. Press **F11** to edit: green is the hand, red is the table; drag a rectangle to move it and drag a corner to resize it. Press F11 again to save to `zones.json`. Saved zones are loaded on the next launch.
 - The advisor lists legal attack/defend, transfer, pickup and Bito choices. The Bito button is enabled when all visible attacks have been covered; after confirmation, stale table frames are ignored until the table clears.
 - Transfer events appearing together in one screen update are processed as a batch, with a matching-rank transfer card handled before other table changes.
