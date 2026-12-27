@@ -2135,22 +2135,32 @@ class ScreenCardDetector:
         table_added = 0
         table_replaced = 0
         table_duplicates = 0
-        # A visible index can sit inside another card's reconstructed footprint
-        # when the cards overlap. Geometry-only merging would erase the covered
-        # card. A standard deck has one copy of each rank/suit, so deduplicate
-        # table index results by card identity instead.
         for table_item in table_index_results:
-            matching = [
-                (index, old) for index, old in enumerate(merged_results)
-                if old.zone == "table"
-                and old.rank == table_item.rank
-                and old.suit == table_item.suit
-            ]
+            center = table_item.anchor or (
+                (table_item.bbox[0] + table_item.bbox[2]) / 2.0,
+                (table_item.bbox[1] + table_item.bbox[3]) / 2.0,
+            )
+            matching: list[tuple[int, float, bool]] = []
+            for existing_index, old in enumerate(results):
+                if old.zone != "table":
+                    continue
+                polygon = np.asarray(old.quad, dtype=np.float32).reshape((-1, 1, 2))
+                inside_quad = cv2.pointPolygonTest(
+                    polygon, (float(center[0]), float(center[1])), False
+                ) >= 0
+                x1, y1, x2, y2 = old.bbox
+                inside_bbox = x1 - 5 <= center[0] <= x2 + 5 and y1 - 5 <= center[1] <= y2 + 5
+                if inside_quad or inside_bbox:
+                    same_card = old.rank == table_item.rank and old.suit == table_item.suit
+                    area = max(1.0, float((x2 - x1) * (y2 - y1)))
+                    matching.append((existing_index, area, same_card))
+
             if matching:
-                match_index, old = max(
-                    matching, key=lambda value: value[1].confidence
-                )
-                if table_item.confidence > old.confidence:
+                matching.sort(key=lambda value: (value[2], -value[1]), reverse=True)
+                match_index = matching[0][0]
+                old = merged_results[match_index]
+                same_card = old.rank == table_item.rank and old.suit == table_item.suit
+                if same_card and table_item.confidence > old.confidence:
                     merged_results[match_index] = CardDetection(
                         rank=table_item.rank, suit=table_item.suit,
                         confidence=table_item.confidence,
@@ -2160,7 +2170,18 @@ class ScreenCardDetector:
                         anchor=table_item.anchor, zone="table",
                     )
                     table_replaced += 1
+                elif not same_card and table_item.confidence >= old.confidence + 0.08:
+                    merged_results[match_index] = table_item
+                    table_replaced += 1
                 else:
+                    merged_results[match_index] = CardDetection(
+                        rank=old.rank, suit=old.suit,
+                        confidence=old.confidence,
+                        rank_confidence=old.rank_confidence,
+                        suit_confidence=old.suit_confidence,
+                        quad=old.quad, bbox=old.bbox,
+                        anchor=table_item.anchor, zone="table",
+                    )
                     table_duplicates += 1
             else:
                 merged_results.append(table_item)
@@ -2169,7 +2190,6 @@ class ScreenCardDetector:
         table_index_diagnostics["added_to_overlay"] = table_added
         table_index_diagnostics["replaced_full_card"] = table_replaced
         table_index_diagnostics["duplicates_suppressed"] = table_duplicates
-        table_index_diagnostics["identity_deduplication"] = "rank_suit"
         fan_diagnostics["accepted"] = fan_added + fan_replaced
         fan_diagnostics["added_to_overlay"] = fan_added
         fan_diagnostics["replaced_weaker_or_mismatched"] = fan_replaced

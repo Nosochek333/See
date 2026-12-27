@@ -73,6 +73,7 @@ class GlyphTemplateBank:
         self._hog_local.instance = self.hog
         self.rank_features: dict[str, list[np.ndarray]] = {k: [] for k in RANK_CLASSES}
         self.suit_features: dict[str, list[np.ndarray]] = {k: [] for k in SUIT_CLASSES}
+        self.suit_shape_contours: dict[str, list[np.ndarray]] = {k: [] for k in SUIT_CLASSES}
         self.font_count = 0
         self._build()
         self._ensure_fallbacks()
@@ -239,6 +240,21 @@ class GlyphTemplateBank:
             return None
         return feature / norm_value
 
+    @classmethod
+    def _largest_shape_contour(cls, image: np.ndarray) -> np.ndarray | None:
+        normalized = cls.normalize_glyph(image)
+        if normalized is None:
+            return None
+        contours, _hierarchy = cv2.findContours(
+            normalized.copy(), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+        )
+        if not contours:
+            return None
+        contour = max(contours, key=cv2.contourArea)
+        if cv2.contourArea(contour) < 5.0:
+            return None
+        return contour.astype(np.int32)
+
     def _build(self) -> None:
         fonts = self.discover_fonts(extra_dirs=self.extra_font_dirs)
         missing_marker = "\U0010ffff"
@@ -273,6 +289,9 @@ class GlyphTemplateBank:
                         feature = self._feature(255 - norm)
                         if feature is not None:
                             self.suit_features[suit].append(feature)
+                            contour = self._largest_shape_contour(norm)
+                            if contour is not None:
+                                self.suit_shape_contours[suit].append(contour)
                             font_has_any = True
 
                 for rank, glyphs in RANK_GLYPHS.items():
@@ -327,6 +346,9 @@ class GlyphTemplateBank:
                 feature = self._feature(255 - canvas)
                 if feature is not None:
                     self.suit_features[suit].append(feature)
+                contour = self._largest_shape_contour(canvas)
+                if contour is not None:
+                    self.suit_shape_contours[suit].append(contour)
 
     @staticmethod
     def _pack_bank(
@@ -408,11 +430,52 @@ class GlyphTemplateBank:
             return list(executor.map(self._feature, images))
         return [self._feature(image) for image in images]
 
+    def _classify_suit_shape(
+        self, image: np.ndarray | None, allowed: set[str] | None = None
+    ) -> tuple[str, float, dict[str, float]]:
+        """Contour-shape vote to distinguish suits within their colour family."""
+        if image is None or getattr(image, "size", 0) == 0:
+            return "?", 0.0, {}
+        candidate = self._largest_shape_contour(image)
+        if candidate is None:
+            return "?", 0.0, {}
+        labels = [label for label in SUIT_CLASSES if allowed is None or label in allowed]
+        distances: dict[str, float] = {}
+        for label in labels:
+            templates = self.suit_shape_contours.get(label, [])
+            if not templates:
+                continue
+            values = []
+            for template in templates:
+                try:
+                    value = float(cv2.matchShapes(
+                        candidate, template, cv2.CONTOURS_MATCH_I1, 0.0
+                    ))
+                except cv2.error:
+                    continue
+                if np.isfinite(value):
+                    values.append(value)
+            if values:
+                distances[label] = float(np.mean(sorted(values)[:5]))
+        ranked = sorted(distances.items(), key=lambda item: item[1])
+        if not ranked:
+            return "?", 0.0, distances
+        best_label, best_distance = ranked[0]
+        second_distance = ranked[1][1] if len(ranked) > 1 else best_distance + 1.0
+        margin = max(0.0, second_distance - best_distance)
+        confidence = max(0.0, min(
+            0.96, 0.62 + min(0.28, margin * 2.2) - min(0.16, best_distance * 0.10)
+        ))
+        if best_distance > 1.25 or margin < 0.012:
+            confidence *= 0.72
+        return best_label, confidence, distances
+
     def classify_features(
         self,
         features: list[np.ndarray | None],
         roles: list[str],
         allowed_suits: list[set[str] | None] | None = None,
+        suit_images: list[np.ndarray | None] | None = None,
     ) -> list[tuple[tuple[str, float], tuple[str, float]]]:
         """Classify many already-extracted glyphs with one matrix multiply per role."""
         if len(features) != len(roles):
@@ -421,6 +484,8 @@ class GlyphTemplateBank:
             allowed_suits = [None] * len(features)
         elif len(allowed_suits) != len(features):
             raise ValueError("allowed_suits and features must have equal lengths")
+        if suit_images is not None and len(suit_images) != len(features):
+            raise ValueError("suit_images and features must have equal lengths")
 
         valid_roles = {"rank", "suit", "both"}
         if any(role not in valid_roles for role in roles):
@@ -456,9 +521,21 @@ class GlyphTemplateBank:
             similarities = suit_batch @ self.suit_flat_matrix.T
             class_scores = np.maximum.reduceat(similarities, self.suit_offsets, axis=1)
             for row, index in enumerate(suit_indices):
-                results[index][1] = self._result_from_scores(
+                hog_result = self._result_from_scores(
                     self.suit_labels, class_scores[row], allowed=allowed_suits[index]
                 )
+                results[index][1] = hog_result
+                if suit_images is not None:
+                    shape_label, shape_confidence, _shape_distances = self._classify_suit_shape(
+                        suit_images[index], allowed=allowed_suits[index]
+                    )
+                    if shape_label != "?" and shape_confidence >= 0.68:
+                        if shape_label == hog_result[0]:
+                            results[index][1] = (
+                                shape_label, max(hog_result[1], shape_confidence * 0.92)
+                            )
+                        elif shape_confidence >= max(0.66, hog_result[1] - 0.08):
+                            results[index][1] = (shape_label, shape_confidence)
 
         return [(item[0], item[1]) for item in results]
 
@@ -471,7 +548,9 @@ class GlyphTemplateBank:
     ) -> list[tuple[tuple[str, float], tuple[str, float]]]:
         """Extract and classify a group of glyphs while batching template comparisons."""
         features = self.extract_features(images, executor=executor)
-        return self.classify_features(features, roles, allowed_suits)
+        return self.classify_features(
+            features, roles, allowed_suits, suit_images=list(images)
+        )
 
     def classify_rank(self, image: np.ndarray) -> tuple[str, float]:
         feature = self._feature(image)
@@ -479,14 +558,16 @@ class GlyphTemplateBank:
 
     def classify_suit(self, image: np.ndarray, allowed: set[str] | None = None) -> tuple[str, float]:
         feature = self._feature(image)
-        return self.classify_features([feature], ["suit"], [allowed])[0][1]
+        return self.classify_features(
+            [feature], ["suit"], [allowed], suit_images=[image]
+        )[0][1]
 
     def classify_both(
         self, image: np.ndarray, allowed_suits: set[str] | None = None
     ) -> tuple[tuple[str, float], tuple[str, float]]:
         feature = self._feature(image)
         return self.classify_features(
-            [feature], ["both"], [allowed_suits]
+            [feature], ["both"], [allowed_suits], suit_images=[image]
         )[0]
 
     def diagnostics(self) -> dict[str, int]:
