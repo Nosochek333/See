@@ -14,6 +14,7 @@ _DX_LOCK = threading.RLock()
 _DX_CAMERA = None
 _DXCAM_ATTEMPTED = False
 _DXCAM_ERROR: str | None = None
+_DX_ORIGIN: tuple[int, int] = (0, 0)
 
 
 @dataclass(frozen=True)
@@ -95,7 +96,7 @@ def enable_dpi_awareness() -> None:
 
 def initialize_screen_capture() -> str:
     """Start DXcam's background Desktop Duplication capture when available."""
-    global _DX_CAMERA, _DXCAM_ATTEMPTED, _DXCAM_ERROR
+    global _DX_CAMERA, _DXCAM_ATTEMPTED, _DXCAM_ERROR, _DX_ORIGIN
 
     if sys.platform != "win32":
         return "Pillow/ImageGrab (non-Windows)"
@@ -113,6 +114,10 @@ def initialize_screen_capture() -> str:
 
             camera = dxcam.create(output_idx=0, output_color="BGR")
             camera.start(target_fps=60, video_mode=False)
+            # The captured output is fixed for the lifetime of this camera.
+            # Resolve its desktop origin once instead of calling Win32 monitor APIs
+            # on every frame (up to 60 times per second).
+            _DX_ORIGIN = _primary_monitor_origin()
             _DX_CAMERA = camera
             logger.info("DXcam запущен: основной монитор, целевая частота захвата 60 FPS")
             return "DXcam / DXGI Desktop Duplication"
@@ -170,14 +175,18 @@ def capture_screen() -> ScreenFrame | None:
         initialize_screen_capture()
         with _DX_LOCK:
             camera = _DX_CAMERA
+            origin_x, origin_y = _DX_ORIGIN
 
         if camera is not None:
             try:
                 frame = camera.grab()
                 if frame is not None:
-                    origin_x, origin_y = _primary_monitor_origin()
+                    # DXcam's default grab() returns an owned ndarray. Its
+                    # zero-copy mode must be requested explicitly with copy=False;
+                    # avoid making a second full-frame copy here.
+                    bgr = frame if isinstance(frame, np.ndarray) else np.asarray(frame)
                     return ScreenFrame(
-                        bgr=np.asarray(frame).copy(),
+                        bgr=bgr,
                         origin_x=origin_x,
                         origin_y=origin_y,
                     )
