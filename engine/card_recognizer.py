@@ -172,29 +172,36 @@ class CardRecognizer:
         # reading the two large central glyphs is much more reliable and keeps
         # the small corner print from contaminating the crop.
         if profile == "durak_click":
-            for orientation in range(4):
-                oriented = np.rot90(card_image, orientation).copy()
-                oriented = cv2.resize(
-                    oriented, (200, 280), interpolation=cv2.INTER_CUBIC
-                )
-                central_rank_crop = oriented[42:145, 55:170]
-                central_suit_crop = oriented[135:270, 35:170]
-                rank, rank_confidence = self.templates.classify_rank(
-                    central_rank_crop
-                )
-                rank_family = self._color_family(central_rank_crop)
-                suit, suit_confidence, _ratio = self._classify_suit_crop(
-                    central_suit_crop,
-                    color_hint=rank_family or self._color_family(central_suit_crop),
-                )
-                candidates.append(CardRecognition(
+            # These cards are upright in the new interface. Their large rank
+            # occupies the upper centre and the large suit pip the lower centre.
+            # Use nearly the full card width: "10" is much wider than a single
+            # face glyph and must not be clipped into something Q-like.
+            oriented = cv2.resize(
+                card_image, (200, 280), interpolation=cv2.INTER_CUBIC
+            )
+            central_rank_crop = oriented[40:145, 8:192]
+            central_suit_crop = oriented[130:275, 8:192]
+            rank, rank_confidence = self.templates.classify_rank(
+                central_rank_crop
+            )
+            rank_family = self._color_family(central_rank_crop)
+            suit, suit_confidence, _ratio = self._classify_suit_crop(
+                central_suit_crop,
+                color_hint=rank_family or self._color_family(central_suit_crop),
+            )
+            central_confidence = min(rank_confidence, suit_confidence)
+            if (
+                rank != "?" and suit != "?"
+                and central_confidence >= 0.50
+            ):
+                return CardRecognition(
                     rank=rank,
                     suit=suit,
-                    confidence=min(rank_confidence, suit_confidence),
+                    confidence=central_confidence,
                     rank_confidence=rank_confidence,
                     suit_confidence=suit_confidence,
-                    orientation=orientation,
-                ))
+                    orientation=0,
+                )
 
         for orientation in range(4):
             oriented = np.rot90(card_image, orientation).copy()
