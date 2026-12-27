@@ -852,8 +852,12 @@ class ScreenCardDetector:
                 # Preserve broader limits for synthetic fonts/rotations so test
                 # cards still exercise the full angle range.
                 if native_widescreen:
+                    # Face ranks Q/K in this web deck can be merged with
+                    # nearby print and exceed the old 680px cap. Admit larger
+                    # glyph components, then let edge geometry and pairing
+                    # reject portrait artwork.
                     valid_component = (
-                        22 <= area <= 680 and 5 <= glyph_w <= 48 and 7 <= glyph_h <= 56
+                        22 <= area <= 1100 and 5 <= glyph_w <= 52 and 7 <= glyph_h <= 56
                     )
                 else:
                     valid_component = (
@@ -874,8 +878,8 @@ class ScreenCardDetector:
                 fragments: list[dict[str, Any]] = []
                 if (
                     native_widescreen
-                    and x >= width * 0.50
-                    and area >= 300
+                    and x >= left + (right - left) * 0.34
+                    and area >= 600
                     and glyph_h >= 32
                     and glyph_w >= 22
                 ):
@@ -1038,12 +1042,13 @@ class ScreenCardDetector:
             glyph_half = max(rank_height, suit_height) * 0.5
             offset = glyph_half + max(5.0, 5.0 * scale_for_frame)
             radius = max(3, int(3 * scale_for_frame))
-            for component in (rank_component, suit_component):
-                cx, cy = component["center"]
-                # Rotation can reverse the measured normal depending on the
-                # exposed side of a partially covered card. Test both sides:
-                # one must be green felt and the opposite one white card paper.
-                for side in (-1.0, 1.0):
+            # Both symbols must sit on the same exposed card-index edge.
+            # Checking only one glyph lets a border fragment or portrait pip
+            # pair with an unrelated symbol elsewhere in the fan.
+            for side in (-1.0, 1.0):
+                matched = 0
+                for component in (rank_component, suit_component):
+                    cx, cy = component["center"]
                     outside = (
                         cx + down_x * offset * side,
                         cy + down_y * offset * side,
@@ -1056,7 +1061,9 @@ class ScreenCardDetector:
                         patch_ratio(green_raw, outside, radius=radius) >= 0.18
                         and patch_ratio(paper_raw, inside, radius=radius) >= 0.18
                     ):
-                        return True
+                        matched += 1
+                if matched == 2:
+                    return True
             return False
 
         scale_for_frame = max(1.0, min(width / 1280.0, height / 720.0))
@@ -1421,7 +1428,7 @@ class ScreenCardDetector:
                 rank_height = rank_comp["bbox"][3] - rank_comp["bbox"][1]
                 # Tiny horizontal slivers are often the lower tail of a face
                 # illustration, not a complete rank index.
-                if rank_height < 13:
+                if rank_height < 18:
                     continue
             score = (
                 0.58 * rank_conf
@@ -1429,7 +1436,10 @@ class ScreenCardDetector:
                 - abs(pair["deskew_angle_degrees"]) * 0.0012
                 - abs(pair["distance"] - 58.0) * 0.00045
             )
-            minimum_pair_score = 0.64 if pair.get("far_right_pair") else 0.68
+            # The far-right index can be strongly occluded by the adjacent
+            # card. Keep its weaker-but-geometrically-valid pair for review;
+            # the advisor still warns on low confidence.
+            minimum_pair_score = 0.58 if pair.get("far_right_pair") else 0.66
             if score < minimum_pair_score:
                 continue
             pair_options.append({
@@ -1632,6 +1642,8 @@ class ScreenCardDetector:
                 {
                     "rank_component_id": int(item["rank_index"] + 1),
                     "suit_component_id": int(item["suit_index"] + 1),
+                    "rank_bbox": list(raw_components[item["rank_index"]]["bbox"]),
+                    "suit_bbox": list(raw_components[item["suit_index"]]["bbox"]),
                     "rank": item["rank_result"][0],
                     "rank_confidence": round(float(item["rank_result"][1]), 4),
                     "suit": item["suit_result"][0],
