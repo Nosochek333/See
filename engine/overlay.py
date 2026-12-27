@@ -161,9 +161,11 @@ class OverlayApp:
         self._geometry_set = False
         self._zone_editing = False
         self._zone_drag: dict[str, Any] | None = None
-        self.root.bind("<ButtonPress-1>", self._zone_mouse_down)
-        self.root.bind("<B1-Motion>", self._zone_mouse_move)
-        self.root.bind("<ButtonRelease-1>", self._zone_mouse_up)
+        # Bind directly to the canvas: Tk events from a child do not bubble
+        # through arbitrary parent widget bindings.
+        self.canvas.bind("<ButtonPress-1>", self._zone_mouse_down)
+        self.canvas.bind("<B1-Motion>", self._zone_mouse_move)
+        self.canvas.bind("<ButtonRelease-1>", self._zone_mouse_up)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.advisor_panel = None
         if advisor_enabled:
@@ -220,10 +222,17 @@ class OverlayApp:
             error = ctypes.get_last_error()
             if error:
                 raise ctypes.WinError(error)
-            user32.SetWindowPos(
+            user32.SetWindowPos.argtypes = [
+                wintypes.HWND, wintypes.HWND,
+                ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                wintypes.UINT,
+            ]
+            user32.SetWindowPos.restype = wintypes.BOOL
+            if not user32.SetWindowPos(
                 hwnd, wintypes.HWND(-1), 0, 0, 0, 0,
                 0x0001 | 0x0002 | 0x0010 | 0x0020,
-            )
+            ):
+                raise ctypes.WinError(ctypes.get_last_error())
         except Exception:
             logger.exception("Не удалось изменить режим кликабельности оверлея")
             raise
