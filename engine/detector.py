@@ -879,7 +879,7 @@ class ScreenCardDetector:
                 if (
                     native_widescreen
                     and x >= width * 0.50
-                    and area >= 600
+                    and area >= 300
                     and glyph_h >= 32
                     and glyph_w >= 22
                 ):
@@ -917,10 +917,36 @@ class ScreenCardDetector:
                             "fragment_kind": "opened_part",
                         })
 
-                    # Do not replace a complete Q/K glyph with a cropped
-                    # top-left prefix: it removes the open tail of Q and the
-                    # diagonal leg of K. If morphology finds real fragments,
-                    # use those; otherwise the original full component is kept.
+                    # When a large rank has fused with portrait artwork,
+                    # keep a second view of the top-left printed rank. This
+                    # legacy fallback is confined to the far-right half of
+                    # native captures; ordinary Q/K glyphs elsewhere retain
+                    # their full uncropped component.
+                    prefix_width = max(
+                        16, min(glyph_w - 2, int(round(glyph_w * 0.72)))
+                    )
+                    prefix_height = max(
+                        16, min(glyph_h - 2, int(round(glyph_h * 0.62)))
+                    )
+                    prefix_mask = local_mask[:prefix_height, :prefix_width]
+                    prefix_area = int(np.count_nonzero(prefix_mask))
+                    if 35 <= prefix_area <= 480:
+                        fragments.append({
+                            "color": color_name,
+                            "bbox": (
+                                x, y, x + prefix_width, y + prefix_height
+                            ),
+                            "center": (
+                                x + prefix_width / 2.0,
+                                y + prefix_height / 2.0,
+                            ),
+                            "area": prefix_area,
+                            "crop": frame[
+                                y:y + prefix_height,
+                                x:x + prefix_width,
+                            ],
+                            "fragment_kind": "top_left_prefix",
+                        })
                 if fragments:
                     raw_components.extend(fragments)
                 else:
