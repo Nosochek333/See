@@ -41,6 +41,22 @@ class VisionTests(unittest.TestCase):
         self.assertEqual((trump.get("rank"), trump.get("suit")), ("9", "C"), msg=str(trump))
         self.assertGreaterEqual(float(trump.get("rank_confidence", 0.0)), 0.55)
 
+    def test_uploaded_latest_screenshot_detects_exact_six_hand_cards_and_empty_table(self):
+        image_path = Path(__file__).resolve().parents[1] / "screenshots" / "image.png"
+        if not image_path.is_file():
+            self.skipTest("latest uploaded screenshot is downloaded by CI")
+        frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+        self.assertIsNotNone(frame)
+        detector = ScreenCardDetector(CardRecognizer(self.bank), VisionConfig())
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            detections, diagnostics, _debug = detector.analyze(frame, executor=executor)
+        hand = [(item.rank, item.suit) for item in detections if item.zone == "hand"]
+        table = [(item.rank, item.suit) for item in detections if item.zone == "table"]
+        self.assertEqual(hand, [("8", "S"), ("Q", "S"), ("A", "S"), ("K", "D"), ("6", "C"), ("8", "C")])
+        self.assertEqual(table, [])
+        self.assertEqual(diagnostics["zones"]["hand"], 6)
+        self.assertTrue(diagnostics["fan_index"]["hand_complete"])
+
     def test_pair_assignment_chooses_two_compatible_pairs_over_one_greedy_pair(self):
         options = [
             {"rank_comp": {"id": 1}, "suit_comp": {"id": 2}, "score": 0.95},

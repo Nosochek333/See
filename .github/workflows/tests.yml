@@ -113,7 +113,7 @@ jobs:
       - name: Create project folder and package it
         run: |
           mkdir -p "$RUNNER_TEMP/See_v0.5.0"
-          tar --exclude=.git --exclude='*/__pycache__' --exclude='*.pyc' --exclude=debug --exclude=logs -cf - . | tar -xf - -C "$RUNNER_TEMP/See_v0.5.0"
+          tar --exclude=.git --exclude='*/__pycache__' --exclude='*.pyc' --exclude=debug --exclude=logs --exclude=screenshot-diagnostics -cf - . | tar -xf - -C "$RUNNER_TEMP/See_v0.5.0"
           cd "$RUNNER_TEMP"
           zip -qr "$GITHUB_WORKSPACE/See_v0.5.0.zip" See_v0.5.0
       - name: Upload tested archive

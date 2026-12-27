@@ -1138,6 +1138,18 @@ class ScreenCardDetector:
                 if not layouts:
                     continue
 
+                # The 1080p game layout has a clear horizontal index strip
+                # around the upper edge of the six-card hand. Lower card-body
+                # artwork can form tempting A/5 + suit pairs; exclude it only
+                # at native 16:9 desktop resolution. The 720p legacy captures
+                # keep their wider lower search because their tilted cards
+                # expose indices deeper in the frame.
+                if (
+                    native_widescreen and width >= 1600 and height >= 900
+                    and max(ry, sy) > height * 0.82
+                ):
+                    continue
+
                 for layout_option in layouts:
                     layout = layout_option["layout"]
                     angle_degrees = float(layout_option["angle"])
@@ -1420,7 +1432,7 @@ class ScreenCardDetector:
             # The far-right index can be strongly occluded by the adjacent
             # card. Keep its weaker-but-geometrically-valid pair for review;
             # the advisor still warns on low confidence.
-            minimum_pair_score = 0.64 if pair.get("far_right_pair") else 0.68
+            minimum_pair_score = 0.58 if pair.get("far_right_pair") else 0.68
             if score < minimum_pair_score:
                 continue
             pair_options.append({
