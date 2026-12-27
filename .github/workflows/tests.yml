@@ -32,8 +32,10 @@ jobs:
           PY
       - name: Run detector calibration on uploaded screenshot
         run: |
+          mkdir -p screenshot-diagnostics
           python - <<'PY'
           from concurrent.futures import ThreadPoolExecutor
+          import json
           import cv2
           from engine.card_recognizer import CardRecognizer
           from engine.config import VisionConfig
@@ -45,13 +47,38 @@ jobs:
           bank = GlyphTemplateBank(extra_font_dirs=[])
           detector = ScreenCardDetector(CardRecognizer(bank), VisionConfig())
           with ThreadPoolExecutor(max_workers=4) as pool:
-              detections, diagnostics, _ = detector.analyze(frame, executor=pool)
-          print("UPLOADED_SCREEN_HAND", [(d.rank, d.suit, round(d.confidence, 3)) for d in detections if d.zone == "hand"])
-          print("UPLOADED_SCREEN_TABLE", [(d.rank, d.suit, round(d.confidence, 3)) for d in detections if d.zone == "table"])
+              detections, diagnostics, masks = detector.analyze(frame, executor=pool)
+          hand = [(d.rank, d.suit, round(d.confidence, 3), d.bbox, d.anchor) for d in detections if d.zone == "hand"]
+          table = [(d.rank, d.suit, round(d.confidence, 3), d.bbox) for d in detections if d.zone == "table"]
+          print("UPLOADED_SCREEN_HAND", hand)
+          print("UPLOADED_SCREEN_TABLE", table)
           print("UPLOADED_SCREEN_ZONES", diagnostics.get("zones"))
           print("UPLOADED_SCREEN_FAN", diagnostics.get("fan_index"))
           print("UPLOADED_SCREEN_TIMINGS_MS", diagnostics.get("timings_ms"))
+          if "fan_components" in masks:
+              cv2.imwrite("screenshot-diagnostics/fan_components.png", masks["fan_components"])
+          fan = diagnostics.get("fan_index", {})
+          components = {item["id"]: item for item in fan.get("components_debug", [])}
+          for idx, hyp in enumerate(fan.get("hypotheses", []), 1):
+              for role in ("rank", "suit"):
+                  item = components.get(hyp.get(role + "_component_id"))
+                  if not item:
+                      continue
+                  x1, y1, x2, y2 = item["bbox"]
+                  cv2.imwrite(
+                      f"screenshot-diagnostics/h{idx:02d}_{role}_{hyp.get('rank')}{hyp.get('suit')}.png",
+                      frame[y1:y2, x1:x2],
+                  )
+          with open("screenshot-diagnostics/diagnostics.json", "w", encoding="utf-8") as file:
+              json.dump({"hand": hand, "table": table, "diagnostics": diagnostics}, file, ensure_ascii=False, indent=2)
           PY
+      - name: Upload screenshot calibration artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: See-v0.5.0-screenshot-diagnostics
+          path: screenshot-diagnostics/
+          if-no-files-found: error
+          retention-days: 1
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
       - name: Create project folder and package it

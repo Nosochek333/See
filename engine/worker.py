@@ -449,10 +449,7 @@ class CaptureWorker(threading.Thread):
 
     def _hybrid_recognition_loop(self) -> None:
         """Run expensive OCR independently; the tracking loop never waits for it."""
-        logger.info(
-            "Полное распознавание запущено: интервал не менее %.0f мс",
-            self.recognition_interval * 1000.0,
-        )
+        logger.info("Полное распознавание запущено без искусственного ограничения частоты")
         while not self.stop_event.is_set():
             item = self._take(self._recognition_queue)
             if item is None:
