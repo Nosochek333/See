@@ -184,11 +184,15 @@ class CardRecognizer:
             central_rank_region = oriented[30:120, 25:175]
             central_rank_crop = self._isolated_components_crop(
                 central_rank_region, border=4
-            ) or central_rank_region
+            )
+            if central_rank_crop is None:
+                central_rank_crop = central_rank_region
             central_suit_region = oriented[125:245, 35:165]
             central_suit_crop = self._isolated_components_crop(
                 central_suit_region, border=4
-            ) or central_suit_region
+            )
+            if central_suit_crop is None:
+                central_suit_crop = central_suit_region
             rank, rank_confidence = self.templates.classify_rank(
                 central_rank_crop
             )
