@@ -917,36 +917,10 @@ class ScreenCardDetector:
                             "fragment_kind": "opened_part",
                         })
 
-                    # Face-card rank letters sit in the TOP-LEFT of the
-                    # corner index. Cropping that quadrant avoids portrait ink
-                    # to the right/below, which otherwise inflates the mask
-                    # area and makes Q look like a different rank.
-                    prefix_width = max(
-                        16, min(glyph_w - 2, int(round(glyph_w * 0.72)))
-                    )
-                    prefix_height = max(
-                        16, min(glyph_h - 2, int(round(glyph_h * 0.62)))
-                    )
-                    prefix_mask = local_mask[:prefix_height, :prefix_width]
-                    prefix_area = int(np.count_nonzero(prefix_mask))
-                    if 35 <= prefix_area <= 480:
-                        fragments.append({
-                            "color": color_name,
-                            "bbox": (
-                                x, y, x + prefix_width, y + prefix_height
-                            ),
-                            "center": (
-                                x + prefix_width / 2.0,
-                                y + prefix_height / 2.0,
-                            ),
-                            "area": prefix_area,
-                            "crop": frame[
-                                y:y + prefix_height,
-                                x:x + prefix_width,
-                            ],
-                            "fragment_kind": "top_left_prefix",
-                        })
-
+                    # Do not replace a complete Q/K glyph with a cropped
+                    # top-left prefix: it removes the open tail of Q and the
+                    # diagonal leg of K. If morphology finds real fragments,
+                    # use those; otherwise the original full component is kept.
                 if fragments:
                     raw_components.extend(fragments)
                 else:
@@ -1042,13 +1016,12 @@ class ScreenCardDetector:
             glyph_half = max(rank_height, suit_height) * 0.5
             offset = glyph_half + max(5.0, 5.0 * scale_for_frame)
             radius = max(3, int(3 * scale_for_frame))
-            # Both symbols must sit on the same exposed card-index edge.
-            # Checking only one glyph lets a border fragment or portrait pip
-            # pair with an unrelated symbol elsewhere in the fan.
-            for side in (-1.0, 1.0):
-                matched = 0
-                for component in (rank_component, suit_component):
-                    cx, cy = component["center"]
+            for component in (rank_component, suit_component):
+                cx, cy = component["center"]
+                # Rotation can reverse the measured normal depending on the
+                # exposed side of a partially covered card. Test both sides:
+                # one must be green felt and the opposite one white card paper.
+                for side in (-1.0, 1.0):
                     outside = (
                         cx + down_x * offset * side,
                         cy + down_y * offset * side,
@@ -1061,9 +1034,7 @@ class ScreenCardDetector:
                         patch_ratio(green_raw, outside, radius=radius) >= 0.18
                         and patch_ratio(paper_raw, inside, radius=radius) >= 0.18
                     ):
-                        matched += 1
-                if matched == 2:
-                    return True
+                        return True
             return False
 
         scale_for_frame = max(1.0, min(width / 1280.0, height / 720.0))
@@ -1155,6 +1126,12 @@ class ScreenCardDetector:
                             "gap": horizontal_gap,
                         })
                 if not layouts:
+                    continue
+
+                # In this game the printed corner index is near the top edge
+                # of each fan card. Large pips/portrait ink lower inside the
+                # card can look like suits and form false rank/suit pairs.
+                if native_widescreen and max(ry, sy) > height * 0.82:
                     continue
 
                 for layout_option in layouts:
@@ -1428,7 +1405,8 @@ class ScreenCardDetector:
                 rank_height = rank_comp["bbox"][3] - rank_comp["bbox"][1]
                 # Tiny horizontal slivers are often the lower tail of a face
                 # illustration, not a complete rank index.
-                if rank_height < 18:
+                rank_width = rank_comp["bbox"][2] - rank_comp["bbox"][0]
+                if rank_height < 16 or rank_width < 12:
                     continue
             score = (
                 0.58 * rank_conf
