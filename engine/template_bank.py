@@ -489,6 +489,7 @@ class GlyphTemplateBank:
         roles: list[str],
         allowed_suits: list[set[str] | None] | None = None,
         suit_images: list[np.ndarray | None] | None = None,
+        use_shape: bool = False,
     ) -> list[tuple[tuple[str, float], tuple[str, float]]]:
         """Classify many already-extracted glyphs with one matrix multiply per role."""
         if len(features) != len(roles):
@@ -538,17 +539,18 @@ class GlyphTemplateBank:
                     self.suit_labels, class_scores[row], allowed=allowed_suits[index]
                 )
                 results[index][1] = hog_result
-                if suit_images is not None:
+                if use_shape and suit_images is not None and hog_result[1] < 0.78:
                     shape_label, shape_confidence, _shape_distances = self._classify_suit_shape(
                         suit_images[index], allowed=allowed_suits[index]
                     )
-                    if shape_label != "?" and shape_confidence >= 0.68:
-                        if shape_label == hog_result[0]:
-                            results[index][1] = (
-                                shape_label, max(hog_result[1], shape_confidence * 0.92)
-                            )
-                        elif shape_confidence >= max(0.66, hog_result[1] - 0.08):
-                            results[index][1] = (shape_label, shape_confidence)
+                    # Shape is a second opinion only for an uncertain HOG result.
+                    # Never overrule a stable template match on its own.
+                    if (
+                        shape_label != "?"
+                        and shape_confidence >= 0.84
+                        and shape_confidence >= hog_result[1] + 0.12
+                    ):
+                        results[index][1] = (shape_label, shape_confidence)
 
         return [(item[0], item[1]) for item in results]
 
@@ -558,30 +560,34 @@ class GlyphTemplateBank:
         roles: list[str],
         allowed_suits: list[set[str] | None] | None = None,
         executor=None,
+        *,
+        use_shape: bool = False,
     ) -> list[tuple[tuple[str, float], tuple[str, float]]]:
         """Extract and classify a group of glyphs while batching template comparisons."""
         images = list(images)
         features = self.extract_features(images, executor=executor)
         return self.classify_features(
-            features, roles, allowed_suits, suit_images=images
+            features, roles, allowed_suits, suit_images=images, use_shape=use_shape
         )
 
     def classify_rank(self, image: np.ndarray) -> tuple[str, float]:
         feature = self._feature(image)
         return self.classify_features([feature], ["rank"])[0][0]
 
-    def classify_suit(self, image: np.ndarray, allowed: set[str] | None = None) -> tuple[str, float]:
+    def classify_suit(
+        self, image: np.ndarray, allowed: set[str] | None = None, *, use_shape: bool = False
+    ) -> tuple[str, float]:
         feature = self._feature(image)
         return self.classify_features(
-            [feature], ["suit"], [allowed], suit_images=[image]
+            [feature], ["suit"], [allowed], suit_images=[image], use_shape=use_shape
         )[0][1]
 
     def classify_both(
-        self, image: np.ndarray, allowed_suits: set[str] | None = None
+        self, image: np.ndarray, allowed_suits: set[str] | None = None, *, use_shape: bool = False
     ) -> tuple[tuple[str, float], tuple[str, float]]:
         feature = self._feature(image)
         return self.classify_features(
-            [feature], ["both"], [allowed_suits], suit_images=[image]
+            [feature], ["both"], [allowed_suits], suit_images=[image], use_shape=use_shape
         )[0]
 
     def diagnostics(self) -> dict[str, int]:

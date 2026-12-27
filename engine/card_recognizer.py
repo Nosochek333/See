@@ -151,7 +151,9 @@ class CardRecognizer:
         else:
             # Unknown ink colour is not allowed to jump to the opposite family.
             return "?", 0.0, red_ratio
-        suit, confidence = self.templates.classify_suit(crop, allowed=allowed_suits)
+        suit, confidence = self.templates.classify_suit(
+            crop, allowed=allowed_suits, use_shape=True
+        )
         return suit, confidence, red_ratio
 
     def recognize(self, card_image: np.ndarray) -> CardRecognition:

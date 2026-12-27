@@ -778,7 +778,7 @@ class ScreenCardDetector:
             # Compare all templates here so the HOG margin is calibrated in
             # the same way as the standalone suit recognizer.
             suit, confidence = self.recognizer.templates.classify_suit(
-                rotated, allowed=allowed_suits
+                rotated, allowed=allowed_suits, use_shape=True
             )
             angle_scores.append({
                 "angle": angle,
@@ -1401,7 +1401,8 @@ class ScreenCardDetector:
 
         pair_features = templates.extract_features(pair_inputs, executor=executor)
         pair_classifications = templates.classify_features(
-            pair_features, pair_roles, pair_allowed_suits, suit_images=pair_inputs
+            pair_features, pair_roles, pair_allowed_suits,
+            suit_images=pair_inputs, use_shape=True,
         )
         best_predictions: list[dict[str, Any]] = [
             {
@@ -1466,7 +1467,8 @@ class ScreenCardDetector:
                 retry_crops, executor=executor
             )
             retry_results = templates.classify_features(
-                retry_features, retry_roles, retry_allowed, suit_images=retry_crops
+                retry_features, retry_roles, retry_allowed,
+                suit_images=retry_crops, use_shape=True,
             )
             for (pair_index, role, adjusted_angle), result in zip(rotation_jobs, retry_results):
                 pair = pair_predictions[pair_index]
@@ -2136,72 +2138,43 @@ class ScreenCardDetector:
         fan_added = 0
         fan_replaced = 0
         fan_duplicates = 0
-        for fan_item in fan_results:
-            center = fan_item.anchor or (
-                (fan_item.bbox[0] + fan_item.bbox[2]) / 2.0,
-                (fan_item.bbox[1] + fan_item.bbox[3]) / 2.0,
-            )
-            matching: list[tuple[int, float, bool]] = []
-            # Only compare a hand-index detection against full-card detections.
-            # Estimated fan quadrilaterals overlap by design; comparing a new
-            # fan card with an already-added fan card suppresses valid neighbours.
-            for existing_index, old in enumerate(results):
-                polygon = np.asarray(old.quad, dtype=np.float32).reshape((-1, 1, 2))
-                inside_quad = cv2.pointPolygonTest(
-                    polygon, (float(center[0]), float(center[1])), False
-                ) >= 0
-                x1, y1, x2, y2 = old.bbox
-                inside_bbox = (
-                    x1 - 5 <= center[0] <= x2 + 5
-                    and y1 - 5 <= center[1] <= y2 + 5
-                )
-                if inside_quad or inside_bbox:
-                    same_card = old.rank == fan_item.rank and old.suit == fan_item.suit
-                    area = max(1.0, float((x2 - x1) * (y2 - y1)))
-                    matching.append((existing_index, area, same_card))
 
-            if matching:
-                matching.sort(key=lambda value: (value[2], -value[1]), reverse=True)
-                match_index = matching[0][0]
+        def merge_by_card_identity(item: CardDetection, zone: str) -> int | None:
+            """Find the same physical card by rank+suit; overlap alone is not identity."""
+            matches = [
+                index for index, old in enumerate(merged_results)
+                if old.zone == zone and old.rank == item.rank and old.suit == item.suit
+            ]
+            return max(matches, key=lambda index: merged_results[index].confidence) if matches else None
+
+        for fan_item in fan_results:
+            match_index = merge_by_card_identity(fan_item, "hand")
+            if match_index is not None:
                 old = merged_results[match_index]
-                same_card = old.rank == fan_item.rank and old.suit == fan_item.suit
-                if same_card and fan_item.confidence > old.confidence:
-                    # Keep the full-card outline but upgrade the label using
-                    # the exposed index. Preserve its index anchor for future merges.
+                if fan_item.confidence > old.confidence:
                     merged_results[match_index] = CardDetection(
-                        rank=fan_item.rank,
-                        suit=fan_item.suit,
+                        rank=fan_item.rank, suit=fan_item.suit,
                         confidence=fan_item.confidence,
                         rank_confidence=fan_item.rank_confidence,
                         suit_confidence=fan_item.suit_confidence,
-                        quad=old.quad,
-                        bbox=old.bbox,
-                        anchor=fan_item.anchor,
-                        zone="hand",
+                        quad=old.quad, bbox=old.bbox,
+                        anchor=fan_item.anchor, zone="hand",
                     )
                     fan_replaced += 1
                     fan_item_status = "replaced_weaker_full_card"
-                elif not same_card and fan_item.confidence >= old.confidence + 0.08:
-                    merged_results[match_index] = fan_item
-                    fan_replaced += 1
-                    fan_item_status = "replaced_mismatched_full_card"
                 else:
-                    # Even when full-card OCR wins the rank/suit decision,
-                    # the fan-index evidence fixes this object's zone as hand.
                     merged_results[match_index] = CardDetection(
-                        rank=old.rank,
-                        suit=old.suit,
-                        confidence=old.confidence,
+                        rank=old.rank, suit=old.suit, confidence=old.confidence,
                         rank_confidence=old.rank_confidence,
                         suit_confidence=old.suit_confidence,
-                        quad=old.quad,
-                        bbox=old.bbox,
-                        anchor=fan_item.anchor,
-                        zone="hand",
+                        quad=old.quad, bbox=old.bbox,
+                        anchor=fan_item.anchor, zone="hand",
                     )
                     fan_duplicates += 1
                     fan_item_status = "duplicate_full_card"
             else:
+                # A partially covered neighbour may lie inside another card's
+                # estimated rectangle. Do not merge it by point containment.
                 merged_results.append(fan_item)
                 fan_added += 1
                 fan_item_status = "recognized"
@@ -2219,31 +2192,10 @@ class ScreenCardDetector:
         table_replaced = 0
         table_duplicates = 0
         for table_item in table_index_results:
-            center = table_item.anchor or (
-                (table_item.bbox[0] + table_item.bbox[2]) / 2.0,
-                (table_item.bbox[1] + table_item.bbox[3]) / 2.0,
-            )
-            matching: list[tuple[int, float, bool]] = []
-            for existing_index, old in enumerate(results):
-                if old.zone != "table":
-                    continue
-                polygon = np.asarray(old.quad, dtype=np.float32).reshape((-1, 1, 2))
-                inside_quad = cv2.pointPolygonTest(
-                    polygon, (float(center[0]), float(center[1])), False
-                ) >= 0
-                x1, y1, x2, y2 = old.bbox
-                inside_bbox = x1 - 5 <= center[0] <= x2 + 5 and y1 - 5 <= center[1] <= y2 + 5
-                if inside_quad or inside_bbox:
-                    same_card = old.rank == table_item.rank and old.suit == table_item.suit
-                    area = max(1.0, float((x2 - x1) * (y2 - y1)))
-                    matching.append((existing_index, area, same_card))
-
-            if matching:
-                matching.sort(key=lambda value: (value[2], -value[1]), reverse=True)
-                match_index = matching[0][0]
+            match_index = merge_by_card_identity(table_item, "table")
+            if match_index is not None:
                 old = merged_results[match_index]
-                same_card = old.rank == table_item.rank and old.suit == table_item.suit
-                if same_card and table_item.confidence > old.confidence:
+                if table_item.confidence > old.confidence:
                     merged_results[match_index] = CardDetection(
                         rank=table_item.rank, suit=table_item.suit,
                         confidence=table_item.confidence,
@@ -2252,9 +2204,6 @@ class ScreenCardDetector:
                         quad=old.quad, bbox=old.bbox,
                         anchor=table_item.anchor, zone="table",
                     )
-                    table_replaced += 1
-                elif not same_card and table_item.confidence >= old.confidence + 0.08:
-                    merged_results[match_index] = table_item
                     table_replaced += 1
                 else:
                     merged_results[match_index] = CardDetection(
@@ -2267,12 +2216,15 @@ class ScreenCardDetector:
                     )
                     table_duplicates += 1
             else:
+                # Visible indices on stacked cards may overlap the full card
+                # contour of the front card. Keep every distinct rank+suit pair.
                 merged_results.append(table_item)
                 table_added += 1
 
         table_index_diagnostics["added_to_overlay"] = table_added
         table_index_diagnostics["replaced_full_card"] = table_replaced
         table_index_diagnostics["duplicates_suppressed"] = table_duplicates
+        table_index_diagnostics["merge_identity"] = "rank_suit"
         fan_diagnostics["accepted"] = fan_added + fan_replaced
         fan_diagnostics["added_to_overlay"] = fan_added
         fan_diagnostics["replaced_weaker_or_mismatched"] = fan_replaced
