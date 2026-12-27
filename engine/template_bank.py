@@ -303,7 +303,7 @@ class GlyphTemplateBank:
                         if feature is not None:
                             self.suit_features[suit].append(feature)
                             contour = self._largest_shape_contour(norm)
-                            if contour is not None:
+                            if contour is not None and len(self.suit_shape_contours[suit]) < 64:
                                 self.suit_shape_contours[suit].append(contour)
                             font_has_any = True
 
@@ -360,7 +360,7 @@ class GlyphTemplateBank:
                 if feature is not None:
                     self.suit_features[suit].append(feature)
                 contour = self._largest_shape_contour(canvas)
-                if contour is not None:
+                if contour is not None and not self.suit_shape_contours[suit]:
                     self.suit_shape_contours[suit].append(contour)
 
     @staticmethod
@@ -560,9 +560,10 @@ class GlyphTemplateBank:
         executor=None,
     ) -> list[tuple[tuple[str, float], tuple[str, float]]]:
         """Extract and classify a group of glyphs while batching template comparisons."""
+        images = list(images)
         features = self.extract_features(images, executor=executor)
         return self.classify_features(
-            features, roles, allowed_suits, suit_images=list(images)
+            features, roles, allowed_suits, suit_images=images
         )
 
     def classify_rank(self, image: np.ndarray) -> tuple[str, float]:
