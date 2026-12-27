@@ -8,6 +8,7 @@ on:
       - v0.4.0-hybrid-contour-tracking
       - v0.5.0-hand-table-detection
       - v0.6.0-table-tracking-advisor
+      - v0.7.0-zones-ocr-table-flow
   pull_request:
     branches: [main]
 
@@ -54,6 +55,7 @@ jobs:
           print("UPLOADED_SCREEN_HAND", hand)
           print("UPLOADED_SCREEN_TABLE", table)
           print("UPLOADED_SCREEN_ZONES", diagnostics.get("zones"))
+          print("UPLOADED_SCREEN_ZONES_NORMALIZED", diagnostics.get("zones_normalized"))
           print("UPLOADED_SCREEN_FAN", diagnostics.get("fan_index"))
           print("UPLOADED_SCREEN_TABLE_INDEX", diagnostics.get("table_index"))
           if "table_index_components" in masks:
@@ -108,7 +110,7 @@ jobs:
       - name: Upload screenshot calibration artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: See-v0.6.0-screenshot-diagnostics
+          name: See-v0.7.0-screenshot-diagnostics
           path: screenshot-diagnostics/
           if-no-files-found: error
           retention-days: 1
@@ -116,13 +118,13 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Create project folder and package it
         run: |
-          mkdir -p "$RUNNER_TEMP/See_v0.6.0"
-          tar --exclude=.git --exclude='*/__pycache__' --exclude='*.pyc' --exclude=debug --exclude=logs --exclude=screenshot-diagnostics -cf - . | tar -xf - -C "$RUNNER_TEMP/See_v0.6.0"
+          mkdir -p "$RUNNER_TEMP/See_v0.7.0"
+          tar --exclude=.git --exclude='*/__pycache__' --exclude='*.pyc' --exclude=debug --exclude=logs --exclude=screenshot-diagnostics -cf - . | tar -xf - -C "$RUNNER_TEMP/See_v0.7.0"
           cd "$RUNNER_TEMP"
-          zip -qr "$GITHUB_WORKSPACE/See_v0.6.0.zip" See_v0.6.0
+          zip -qr "$GITHUB_WORKSPACE/See_v0.7.0.zip" See_v0.7.0
       - name: Upload tested archive
         uses: actions/upload-artifact@v4
         with:
-          name: See_v0.6.0
-          path: See_v0.6.0.zip
+          name: See_v0.7.0
+          path: See_v0.7.0.zip
           if-no-files-found: error

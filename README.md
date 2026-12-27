@@ -1,4 +1,4 @@
-# Card Screen Vision + Durak AI v0.4.0
+# Card Screen Vision + Durak AI v0.7.0
 
 Два режима одной программы для локальной игры в «Дурака» без ставок:
 
@@ -98,3 +98,12 @@ start.bat         запуск в Windows
 - The advisor infers an opponent transfer when a second visible same-rank table card appears while the opponent is defending in transfer mode.
 - Recognition confidence percentages are no longer shown beside detected cards or the trump label.
 - The Durak AI recommendation panel has a cleaner dark theme, hover feedback, and a subtle animated recommendation accent.
+
+
+## v0.7.0 — suit validation, zone editor and table flow
+
+- Suit recognition now uses a strict red/black ink family gate and a contour-shape vote to distinguish hearts/diamonds and spades/clubs. Blank or ambiguous crops remain unknown instead of being assigned to the wrong colour family.
+- The exposed-index detector accepts thinner strokes and joins the two glyphs of a ten across a slightly larger gap. Face-card prefix recovery covers J/Q/K/A.
+- The hand and table are separate editable rectangles. Press **F11** to edit: green is the hand, red is the table; drag a rectangle to move it and drag a corner to resize it. Press F11 again to save to `zones.json`. Saved zones are loaded on the next launch.
+- The advisor lists legal attack/defend, transfer, pickup and Bito choices. The Bito button is enabled when all visible attacks have been covered; after confirmation, stale table frames are ignored until the table clears.
+- Transfer events appearing together in one screen update are processed as a batch, with a matching-rank transfer card handled before other table changes.
