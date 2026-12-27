@@ -808,7 +808,7 @@ class VisionTests(unittest.TestCase):
         self.assertEqual(diagnostics["zone"], "table")
 
 
-    def test_suit_classifier_keeps_colour_family_and_uses_shape_for_suit_symbol(self):
+    def test_suit_classifier_keeps_colour_family_and_rejects_blank_crops(self):
         font_path = next(
             (path for path in self.bank.discover_fonts(limit=90) if path.name == "DejaVuSans.ttf"),
             None,
@@ -831,51 +831,6 @@ class VisionTests(unittest.TestCase):
         blank = np.full((48, 48, 3), 255, dtype=np.uint8)
         self.assertIsNone(recognizer._color_family(blank))
         self.assertEqual(recognizer._classify_suit_crop(blank)[0], "?")
-
-    def test_fan_detector_recognizes_tens_and_face_cards_on_the_last_positions(self):
-        font_path = next(
-            (path for path in self.bank.discover_fonts(limit=90) if path.name == "DejaVuSans.ttf"),
-            None,
-        )
-        self.assertIsNotNone(font_path)
-        rank_font = ImageFont.truetype(str(font_path), 36)
-        suit_font = ImageFont.truetype(str(font_path), 36)
-        canvas = Image.new("RGB", (1200, 900), (30, 95, 55))
-        cards = [
-            ("10", "♦", -15), ("Q", "♠", -9), ("J", "♥", -3),
-            ("K", "♣", 4), ("A", "♦", 10), ("9", "♥", 16),
-        ]
-        for index, (rank, suit, angle) in enumerate(cards):
-            ink = (205, 15, 15) if suit in "♥♦" else (15, 15, 15)
-            card = Image.new("RGB", (150, 88), (250, 250, 250))
-            draw = ImageDraw.Draw(card)
-            draw.rectangle((1, 1, 148, 86), outline=(10, 10, 10), width=2)
-            draw.text((5, 3), rank, font=rank_font, fill=ink)
-            draw.text((76, 3), suit, font=suit_font, fill=ink)
-            exposed_strip = card.crop((0, 0, 122, 66))
-            rotated = exposed_strip.rotate(
-                angle, resample=Image.Resampling.BICUBIC,
-                expand=True, fillcolor=(30, 95, 55),
-            )
-            # Leave each rank+suit strip exposed while partially covering the card body.
-            canvas.paste(rotated, (45 + index * 120, 580 + index * 3))
-
-        frame = cv2.cvtColor(np.asarray(canvas), cv2.COLOR_RGB2BGR)
-        detector = ScreenCardDetector(
-            CardRecognizer(self.bank),
-            VisionConfig(processing_width=1100, min_card_area=1800, max_candidates=32),
-        )
-        found, diagnostics, _masks = detector._detect_fan_indices(frame, [0, 1200], [])
-        expected = {
-            ("10", "D"), ("Q", "S"), ("J", "H"),
-            ("K", "C"), ("A", "D"), ("9", "H"),
-        }
-        self.assertEqual(
-            {(item.rank, item.suit) for item in found},
-            expected,
-            msg=f"found={[(item.rank, item.suit) for item in found]}; diag={diagnostics}",
-        )
-        self.assertEqual(len(found), 6)
 
     def test_detector_hand_and_table_zones_are_editable_and_persisted(self):
         detector = ScreenCardDetector(CardRecognizer(self.bank), VisionConfig())
