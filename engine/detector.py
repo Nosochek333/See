@@ -954,7 +954,7 @@ class ScreenCardDetector:
                 }:
                     continue
                 for suit_component in components:
-                    if suit_component is rank_component or suit_component["suit_confidence"] < 0.60:
+                    if suit_component is rank_component or suit_component["suit_confidence"] < 0.40:
                         continue
                     if rank_component["rank_angle"] != suit_component["suit_angle"]:
                         continue

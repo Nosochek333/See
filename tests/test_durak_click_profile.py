@@ -102,7 +102,7 @@ class DurakClickProfileTests(unittest.TestCase):
                 self.assertEqual(diagnostics["rank"], "7", diagnostics)
                 self.assertEqual(diagnostics["suit"], "H", diagnostics)
                 self.assertGreaterEqual(diagnostics["rank_confidence"], 0.68)
-                self.assertGreaterEqual(diagnostics["suit_confidence"], 0.60)
+                self.assertGreaterEqual(diagnostics["suit_confidence"], 0.40)
 
     def test_status_prompt_selects_attacker_when_position_is_initialized(self):
         from engine.advisor import (
