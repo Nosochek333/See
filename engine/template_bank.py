@@ -240,13 +240,26 @@ class GlyphTemplateBank:
             return None
         return feature / norm_value
 
-    @classmethod
-    def _largest_shape_contour(cls, image: np.ndarray) -> np.ndarray | None:
-        normalized = cls.normalize_glyph(image)
-        if normalized is None:
+    @staticmethod
+    def _largest_shape_contour(image: np.ndarray) -> np.ndarray | None:
+        if image is None or image.size == 0:
             return None
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image.copy()
+        gray = cv2.GaussianBlur(gray, (3, 3), 0)
+        border = np.concatenate((gray[0, :], gray[-1, :], gray[:, 0], gray[:, -1]))
+        # Source crops have dark ink on a light card; stored font exemplars have
+        # already been normalized to white ink on black. Select polarity from
+        # the border so both forms produce a foreground suit silhouette.
+        threshold_mode = cv2.THRESH_BINARY_INV if float(np.median(border)) >= 127.0 else cv2.THRESH_BINARY
+        _, mask = cv2.threshold(gray, 0, 255, threshold_mode | cv2.THRESH_OTSU)
+        count, labels, stats, _centres = cv2.connectedComponentsWithStats(mask, 8)
+        clean = np.zeros_like(mask)
+        for index in range(1, count):
+            x, y, width, height, area = map(int, stats[index])
+            if area >= 3 and width >= 2 and height >= 2:
+                clean[labels == index] = 255
         contours, _hierarchy = cv2.findContours(
-            normalized.copy(), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+            clean, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
         )
         if not contours:
             return None
