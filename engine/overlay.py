@@ -287,8 +287,6 @@ class OverlayApp:
             if not self.show_labels:
                 continue
             label = self.language.card_name(detection.rank, detection.suit)
-            if self.config.show_confidence:
-                label += f"  {detection.confidence * 100:.0f}%"
             x1 = max(2, min(p[0] for p in quad))
             y1 = max(2, min(p[1] for p in quad) - 25)
             text_id = self.canvas.create_text(
@@ -417,7 +415,12 @@ class OverlayApp:
             "timestamp": datetime.now().astimezone().isoformat(),
             "capture_origin": {"x": self.latest.origin_x, "y": self.latest.origin_y},
             "capture_fps_estimate": round(float(self.latest.capture_fps or self.latest.fps), 3),
-            "recognition_fps_estimate": round(float(self.latest.fps), 3),
+            "tracking_fps_estimate": round(
+                float((diagnostics.get("pipeline") or {}).get("tracking_fps", self.latest.fps)), 3
+            ),
+            "recognition_fps_estimate": round(
+                float((diagnostics.get("pipeline") or {}).get("full_recognition_fps", self.latest.fps)), 3
+            ),
             "processing_ms": round(float(self.latest.processing_ms), 2),
             "frame_sequence": int(self.latest.frame_sequence),
             "detection_count": len(self.latest.detections),
