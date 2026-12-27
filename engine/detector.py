@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
+import math
 from dataclasses import dataclass
 from typing import Any
 from concurrent.futures import Executor
@@ -577,6 +578,27 @@ class ScreenCardDetector:
             "trump_rank_crop": rank_crop.copy(),
         }
 
+    @staticmethod
+    def _fan_raw_masks(hsv: np.ndarray) -> dict[str, np.ndarray]:
+        """Build the fan detector's raw masks with OpenCV's native inRange kernels.
+
+        These ranges are pixel-equivalent to the previous NumPy channel comparisons,
+        but avoid splitting HSV into three full-size arrays and creating several
+        temporary boolean arrays for every captured frame.
+        """
+        paper_raw = cv2.inRange(hsv, (0, 0, 172), (179, 128, 255))
+        green_raw = cv2.inRange(hsv, (42, 70, 45), (90, 255, 190))
+        red_low = cv2.inRange(hsv, (0, 65, 55), (12, 255, 255))
+        red_high = cv2.inRange(hsv, (168, 65, 55), (179, 255, 255))
+        red_raw = cv2.bitwise_or(red_low, red_high)
+        black_raw = cv2.inRange(hsv, (0, 0, 0), (179, 138, 142))
+        return {
+            "paper": paper_raw,
+            "green": green_raw,
+            "red": red_raw,
+            "black": black_raw,
+        }
+
     def _detect_fan_indices(
         self,
         frame: np.ndarray,
@@ -623,22 +645,19 @@ class ScreenCardDetector:
         roi_frame = frame[top:bottom, left:right]
         roi_h, roi_w = roi_frame.shape[:2]
         hsv = cv2.cvtColor(roi_frame, cv2.COLOR_BGR2HSV)
-        hue, saturation, value = cv2.split(hsv)
+        raw_masks = self._fan_raw_masks(hsv)
+        paper_raw = raw_masks["paper"]
+        green_raw = raw_masks["green"]
+        red_raw = raw_masks["red"]
+        black_raw = raw_masks["black"]
 
         # Keep the undilated paper mask for checking whether a glyph pair sits
-        # on a real card edge. The dilated mask is still used to recover ink.
-        paper_raw = ((value >= 172) & (saturation <= 128)).astype(np.uint8) * 255
+        # on a real card edge. cv2.dilate writes to a new output when dst is omitted.
         paper = cv2.dilate(
-            paper_raw.copy(),
+            paper_raw,
             cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)),
             iterations=1,
         )
-        green_raw = (
-            (hue >= 42) & (hue <= 90)
-            & (saturation >= 70) & (value >= 45) & (value <= 190)
-        ).astype(np.uint8) * 255
-        red_raw = (((hue <= 12) | (hue >= 168)) & (saturation >= 65) & (value >= 55)).astype(np.uint8) * 255
-        black_raw = ((value <= 142) & (saturation <= 138)).astype(np.uint8) * 255
 
         close_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
         color_masks = {
@@ -653,7 +672,10 @@ class ScreenCardDetector:
             "fan_black_ink": color_masks["black"],
         }
 
-        component_overlay = frame.copy()
+        # This image is only a diagnostic overlay. The fan search already operates
+        # on this ROI, so copying the entire desktop every frame is unnecessary.
+        component_overlay = roi_frame.copy()
+        fan_origin = np.asarray([left, top], dtype=np.int32)
         raw_components: list[dict[str, Any]] = []
         for color_name, mask in color_masks.items():
             count, _labels, stats, _centers = cv2.connectedComponentsWithStats(mask, 8)
@@ -891,7 +913,12 @@ class ScreenCardDetector:
                     continue
                 sx, sy = suit_component["center"]
                 dx, dy = sx - rx, sy - ry
-                distance = float(np.hypot(dx, dy))
+                distance_squared = dx * dx + dy * dy
+                # Every accepted horizontal/vertical layout is within 20..84px.
+                # Reject impossible pairs before taking a square root or building dicts.
+                if distance_squared < 400.0 or distance_squared > 7056.0:
+                    continue
+                distance = math.sqrt(distance_squared)
                 rank_box = rank_component["bbox"]
                 suit_box = suit_component["bbox"]
 
@@ -1397,17 +1424,17 @@ class ScreenCardDetector:
             # Green = reconstructed card footprint; cyan = observed index strip.
             cv2.polylines(
                 component_overlay,
-                [np.asarray(card_quad_tuple, dtype=np.int32).reshape((-1, 1, 2))],
+                [(np.asarray(card_quad_tuple, dtype=np.int32) - fan_origin).reshape((-1, 1, 2))],
                 True, (0, 255, 0), 2, cv2.LINE_AA,
             )
             cv2.polylines(
                 component_overlay,
-                [np.asarray(index_quad_tuple, dtype=np.int32).reshape((-1, 1, 2))],
+                [(np.asarray(index_quad_tuple, dtype=np.int32) - fan_origin).reshape((-1, 1, 2))],
                 True, (255, 255, 0), 1, cv2.LINE_AA,
             )
             cv2.putText(
                 component_overlay, f"{rank}{suit} {confidence:.2f}",
-                (max(0, card_bbox[0]), max(15, card_bbox[1] - 3)),
+                (max(0, card_bbox[0] - left), max(15, card_bbox[1] - top - 3)),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.42, (0, 255, 0), 1, cv2.LINE_AA,
             )
 
@@ -1479,7 +1506,9 @@ class ScreenCardDetector:
         max_area: float,
     ) -> tuple[list[dict[str, Any]], dict[str, int]]:
         """Extract independent geometry candidates from one threshold mask."""
-        contours, _ = cv2.findContours(mask.copy(), cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+        # OpenCV 3.2+ (the project requires 4.8+) does not modify the source image.
+        # Avoid an otherwise redundant full-mask copy for each of the five masks.
+        contours, _ = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
         ordered = sorted(contours, key=cv2.contourArea, reverse=True)
         considered = ordered[:800]
         counts: Counter[str] = Counter()
