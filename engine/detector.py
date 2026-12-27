@@ -1402,7 +1402,7 @@ class ScreenCardDetector:
         pair_features = templates.extract_features(pair_inputs, executor=executor)
         pair_classifications = templates.classify_features(
             pair_features, pair_roles, pair_allowed_suits,
-            suit_images=pair_inputs, use_shape=False,
+            suit_images=pair_inputs, rank_images=pair_inputs, use_rank_shape=True,
         )
         best_predictions: list[dict[str, Any]] = [
             {
@@ -1468,7 +1468,7 @@ class ScreenCardDetector:
             )
             retry_results = templates.classify_features(
                 retry_features, retry_roles, retry_allowed,
-                suit_images=retry_crops, use_shape=False,
+                suit_images=retry_crops, rank_images=retry_crops, use_rank_shape=True,
             )
             for (pair_index, role, adjusted_angle), result in zip(rotation_jobs, retry_results):
                 pair = pair_predictions[pair_index]
@@ -1814,7 +1814,7 @@ class ScreenCardDetector:
                 continue
             long_side, short_side = max(rw, rh), min(rw, rh)
             ratio = short_side / max(1.0, long_side)
-            if not (0.52 <= ratio <= 0.78):
+            if not (0.50 <= ratio <= 0.88):
                 counts["reject_aspect_ratio"] += 1
                 continue
 
@@ -1916,7 +1916,14 @@ class ScreenCardDetector:
         diagnostic["suit_confidence"] = round(float(recognized.suit_confidence), 4)
         diagnostic["recognition_orientation"] = int(recognized.orientation)
 
-        if recognized.confidence < self.config.min_confidence:
+        if (
+            float(diagnostic.get("ratio", 0.715)) > 0.78
+            and recognized.confidence < 0.80
+        ):
+            diagnostic["recognition_status"] = "non_card_aspect_with_weak_ocr"
+            status = "below_min_confidence"
+            detection = None
+        elif recognized.confidence < self.config.min_confidence:
             diagnostic["recognition_status"] = "below_min_confidence"
             status = "below_min_confidence"
             detection = None
@@ -2151,8 +2158,7 @@ class ScreenCardDetector:
             frame_w >= 1200 and frame_h >= 700
             and frame_w / max(1, frame_h) >= 1.55
         )
-        with self._zones_lock:
-            custom_zones = self._zones_custom
+        custom_zones = bool(getattr(self, "_zones_custom", False))
         if native_widescreen or custom_zones:
             table_index_results, table_index_diagnostics, table_index_debug = self._detect_fan_indices(
                 frame, green_bounds_full, [], executor=executor, search_zone="table"

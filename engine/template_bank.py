@@ -73,6 +73,7 @@ class GlyphTemplateBank:
         self._hog_local.instance = self.hog
         self.rank_features: dict[str, list[np.ndarray]] = {k: [] for k in RANK_CLASSES}
         self.suit_features: dict[str, list[np.ndarray]] = {k: [] for k in SUIT_CLASSES}
+        self.rank_shape_contours: dict[str, list[np.ndarray]] = {k: [] for k in RANK_CLASSES}
         self.suit_shape_contours: dict[str, list[np.ndarray]] = {k: [] for k in SUIT_CLASSES}
         self.font_count = 0
         self._build()
@@ -321,6 +322,9 @@ class GlyphTemplateBank:
                         feature = self._feature(255 - norm)
                         if feature is not None:
                             self.rank_features[rank].append(feature)
+                            contour = self._largest_shape_contour(norm)
+                            if contour is not None and len(self.rank_shape_contours[rank]) < 64:
+                                self.rank_shape_contours[rank].append(contour)
                             font_has_any = True
             if font_has_any:
                 self.font_count += 1
@@ -335,6 +339,9 @@ class GlyphTemplateBank:
                     feature = self._feature(canvas)
                     if feature is not None:
                         self.rank_features[rank].append(feature)
+                    contour = self._largest_shape_contour(canvas)
+                    if contour is not None and not self.rank_shape_contours[rank]:
+                        self.rank_shape_contours[rank].append(contour)
         for suit, glyph in SUIT_GLYPHS.items():
             if not self.suit_features[suit]:
                 # Geometric silhouette fallback for fonts without suit glyphs.
@@ -490,6 +497,8 @@ class GlyphTemplateBank:
         allowed_suits: list[set[str] | None] | None = None,
         suit_images: list[np.ndarray | None] | None = None,
         use_shape: bool = False,
+        rank_images: list[np.ndarray | None] | None = None,
+        use_rank_shape: bool = False,
     ) -> list[tuple[tuple[str, float], tuple[str, float]]]:
         """Classify many already-extracted glyphs with one matrix multiply per role."""
         if len(features) != len(roles):
@@ -500,6 +509,8 @@ class GlyphTemplateBank:
             raise ValueError("allowed_suits and features must have equal lengths")
         if suit_images is not None and len(suit_images) != len(features):
             raise ValueError("suit_images and features must have equal lengths")
+        if rank_images is not None and len(rank_images) != len(features):
+            raise ValueError("rank_images and features must have equal lengths")
 
         valid_roles = {"rank", "suit", "both"}
         if any(role not in valid_roles for role in roles):
@@ -520,9 +531,22 @@ class GlyphTemplateBank:
             similarities = rank_batch @ self.rank_flat_matrix.T
             class_scores = np.maximum.reduceat(similarities, self.rank_offsets, axis=1)
             for row, index in enumerate(rank_indices):
-                results[index][0] = self._result_from_scores(
+                hog_result = self._result_from_scores(
                     self.rank_labels, class_scores[row]
                 )
+                results[index][0] = hog_result
+                if use_rank_shape and rank_images is not None:
+                    shape_label, shape_confidence, _shape_distances = self._classify_rank_shape(
+                        rank_images[index]
+                    )
+                    # Shape can correct a strong but topologically wrong OCR read
+                    # (notably 9/J and 6/9) when its contour match is decisive.
+                    if (
+                        shape_label != "?"
+                        and shape_confidence >= 0.90
+                        and shape_label != hog_result[0]
+                    ):
+                        results[index][0] = (shape_label, shape_confidence)
 
         suit_indices = [
             index for index, (feature, role) in enumerate(zip(features, roles))
@@ -570,9 +594,11 @@ class GlyphTemplateBank:
             features, roles, allowed_suits, suit_images=images, use_shape=use_shape
         )
 
-    def classify_rank(self, image: np.ndarray) -> tuple[str, float]:
+    def classify_rank(self, image: np.ndarray, *, use_shape: bool = False) -> tuple[str, float]:
         feature = self._feature(image)
-        return self.classify_features([feature], ["rank"])[0][0]
+        return self.classify_features(
+            [feature], ["rank"], rank_images=[image], use_rank_shape=use_shape
+        )[0][0]
 
     def classify_suit(
         self, image: np.ndarray, allowed: set[str] | None = None, *, use_shape: bool = False
