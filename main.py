@@ -73,10 +73,13 @@ def main() -> int:
     from engine.worker import CaptureWorker
 
     enable_dpi_awareness()
+    # Keep SIMD/IPP/OpenCV optimized kernels enabled; the outer Python pipeline
+    # already owns CPU parallelism, so OpenCV's nested worker pool stays at one.
+    cv2.setUseOptimized(True)
     cv2.setNumThreads(1)
     blas_controller = threadpool_limits(limits=1)
     logger.info("Версии библиотек: Python=%s OpenCV=%s NumPy=%s", sys.version.split()[0], cv2.__version__, numpy.__version__)
-    logger.info("OpenCV использует %d внутренний поток; распознавание вынесено в отдельный пул CPU-потоков", cv2.getNumThreads())
+    logger.info("OpenCV: SIMD/optimized kernels=%s; внутренних потоков=%d; параллелизм распознавания вынесен во внешний пул CPU-потоков", cv2.useOptimized(), cv2.getNumThreads())
     logger.info("Пулы BLAS/OpenMP ограничены одним потоком: %s", threadpool_info())
     from engine.screen_capture import initialize_screen_capture, shutdown_screen_capture
     logger.info("Захват экрана: %s", initialize_screen_capture())
