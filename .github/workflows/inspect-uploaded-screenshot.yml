@@ -1,0 +1,26 @@
+name: Inspect uploaded screenshot
+on:
+  push:
+    branches:
+      - v0.5.0-hand-table-detection
+jobs:
+  package-screenshot:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch screenshot fixture from main
+        run: |
+          mkdir -p screenshot-fixture
+          python - <<'PY'
+          from urllib.request import urlretrieve
+          urlretrieve(
+              "https://raw.githubusercontent.com/Nosochek333/See/main/screenshots/image.png",
+              "screenshot-fixture/image.png",
+          )
+          PY
+      - name: Upload screenshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: Uploaded-Durak-Screenshot
+          path: screenshot-fixture/image.png
+          if-no-files-found: error
+          retention-days: 1
