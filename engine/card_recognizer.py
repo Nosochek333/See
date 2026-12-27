@@ -120,7 +120,17 @@ class CardRecognizer:
     def _color_family(cls, image: np.ndarray | None) -> str | None:
         if image is None or image.size == 0:
             return None
-        red_ratio = cls._red_ratio(image)
+        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+        hue, saturation, value = cv2.split(hsv)
+        red = ((hue <= 12) | (hue >= 168)) & (saturation >= 55) & (value >= 65) & (value <= 252)
+        dark = (value <= 175) & (saturation <= 90)
+        ink_count = int(np.count_nonzero(red | dark))
+        # A blank/washed-out crop has no colour evidence; it must not default
+        # to hearts just because _red_ratio's empty-mask sentinel is 0.5.
+        minimum_ink = max(4, int(round(image.shape[0] * image.shape[1] * 0.012)))
+        if ink_count < minimum_ink:
+            return None
+        red_ratio = float(np.count_nonzero(red)) / ink_count
         if red_ratio > 0.18:
             return "red"
         if red_ratio < 0.025:
