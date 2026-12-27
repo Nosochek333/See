@@ -95,6 +95,7 @@ start.bat         запуск в Windows
 
 - Optical-flow boxes use forward/backward validation and a multi-point motion consensus to prevent frame-to-frame drift.
 - Partially covered table cards are detected from their exposed rank/suit index in a dedicated central ROI, independently from the player's lower hand fan.
+- Overlapping table indices are deduplicated by card identity, not bounding-box overlap, so a covered card is not swallowed by the front card's rectangle.
 - The advisor infers an opponent transfer when a second visible same-rank table card appears while the opponent is defending in transfer mode.
 - Recognition confidence percentages are no longer shown beside detected cards or the trump label.
 - The Durak AI recommendation panel has a cleaner dark theme, hover feedback, and a subtle animated recommendation accent.
