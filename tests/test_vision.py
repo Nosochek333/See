@@ -19,6 +19,7 @@ class VisionTests(unittest.TestCase):
         cls.bank = GlyphTemplateBank()
 
 
+    @unittest.skipUnless((Path(__file__).resolve().parents[1] / "screenshots").is_dir(), "screenshot fixtures removed from repository")
     def test_screen_000_detects_all_six_hand_cards_and_exposed_trump(self):
         image_path = Path(__file__).resolve().parents[1] / "screenshots" / "000.jpg"
         self.assertTrue(image_path.is_file(), "screenshots/000.jpg fixture is missing")
@@ -42,6 +43,7 @@ class VisionTests(unittest.TestCase):
         self.assertEqual((trump.get("rank"), trump.get("suit")), ("9", "C"), msg=str(trump))
         self.assertGreaterEqual(float(trump.get("rank_confidence", 0.0)), 0.55)
 
+    @unittest.skipUnless((Path(__file__).resolve().parents[1] / "screenshots").is_dir(), "screenshot fixtures removed from repository")
     def test_uploaded_latest_screenshot_separates_hand_and_central_table(self):
         image_path = Path(__file__).resolve().parents[1] / "screenshots" / "image.png"
         if not image_path.is_file():
@@ -90,6 +92,7 @@ class VisionTests(unittest.TestCase):
         self.assertAlmostEqual(width / height, 0.69, delta=0.01)
         self.assertGreater(abs(float(along[1] / max(1.0, along[0]))), 0.30)
 
+    @unittest.skipUnless((Path(__file__).resolve().parents[1] / "screenshots").is_dir(), "screenshot fixtures removed from repository")
     def test_calibrates_rank_crop_for_rotated_exposed_trump_card(self):
         image_path = Path(__file__).resolve().parents[1] / "screenshots" / "3.jpg"
         frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
@@ -117,6 +120,7 @@ class VisionTests(unittest.TestCase):
         print("TRUMP_RANK_CALIBRATION", crops[:12])
         self.assertTrue(crops)
 
+    @unittest.skipUnless((Path(__file__).resolve().parents[1] / "screenshots").is_dir(), "screenshot fixtures removed from repository")
     def test_detects_rank_and_suit_of_sideways_trump_on_screen_3(self):
         image_path = Path(__file__).resolve().parents[1] / "screenshots" / "3.jpg"
         frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
@@ -130,6 +134,7 @@ class VisionTests(unittest.TestCase):
         self.assertGreaterEqual(trump["rank_confidence"], 0.66)
         self.assertIn("trump_rank_crop", debug)
 
+    @unittest.skipUnless((Path(__file__).resolve().parents[1] / "screenshots").is_dir(), "screenshot fixtures removed from repository")
     def test_detects_trump_suit_from_exposed_card_next_to_deck(self):
         image_path = Path(__file__).resolve().parents[1] / "screenshots" / "photo_2026-12-26_19-49-24.jpg"
         frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
@@ -142,6 +147,7 @@ class VisionTests(unittest.TestCase):
         self.assertGreaterEqual(trump["confidence"], 0.58)
         self.assertIn("trump_suit_crop", debug)
 
+    @unittest.skipUnless((Path(__file__).resolve().parents[1] / "screenshots").is_dir(), "screenshot fixtures removed from repository")
     def test_does_not_guess_trump_from_a_played_card_when_deck_is_not_visible(self):
         image_path = Path(__file__).resolve().parents[1] / "screenshots" / "2.jpg"
         frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
@@ -152,6 +158,7 @@ class VisionTests(unittest.TestCase):
         self.assertFalse(trump["detected"], msg=f"must not infer trump from a played card: {trump}")
         self.assertIsNone(trump["suit"])
 
+    @unittest.skipUnless((Path(__file__).resolve().parents[1] / "screenshots").is_dir(), "screenshot fixtures removed from repository")
     def test_uploaded_photo_reports_candidate_trump_suit_crops(self):
         image_path = Path(__file__).resolve().parents[1] / "screenshots" / "photo_2026-12-26_19-49-24.jpg"
         self.assertTrue(image_path.is_file(), "trump reference screenshot is missing")
@@ -184,6 +191,7 @@ class VisionTests(unittest.TestCase):
         print("TRUMP_CROP_CALIBRATION", results[:12])
         self.assertTrue(results)
 
+    @unittest.skipUnless((Path(__file__).resolve().parents[1] / "screenshots").is_dir(), "screenshot fixtures removed from repository")
     def test_uploaded_screen_2_reports_phantom_candidates_and_trump_region(self):
         image_path = Path(__file__).resolve().parents[1] / "screenshots" / "2.jpg"
         self.assertTrue(image_path.is_file(), "screen/2.jpg fixture is missing")
@@ -228,6 +236,7 @@ class VisionTests(unittest.TestCase):
         )
         self.assertIn("fan_components", masks)
 
+    @unittest.skipUnless((Path(__file__).resolve().parents[1] / "screenshots").is_dir(), "screenshot fixtures removed from repository")
     def test_uploaded_screen_3_reports_large_hand_fan(self):
         image_path = Path(__file__).resolve().parents[1] / "screenshots" / "3.jpg"
         self.assertTrue(image_path.is_file(), "screen/3.jpg fixture is missing")
@@ -274,6 +283,7 @@ class VisionTests(unittest.TestCase):
         )
         self.assertIn("fan_components", masks)
 
+    @unittest.skipUnless((Path(__file__).resolve().parents[1] / "screenshots").is_dir(), "screenshot fixtures removed from repository")
     def test_uploaded_1111_game_screenshot_reports_hand_geometry(self):
         image_path = Path(__file__).resolve().parents[1] / "screenshots" / "1111jpg.jpg"
         self.assertTrue(image_path.is_file(), "uploaded screenshot fixture is missing")
