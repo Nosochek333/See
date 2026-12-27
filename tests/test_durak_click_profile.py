@@ -1,0 +1,113 @@
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+
+import cv2
+
+from engine.card_recognizer import CardRecognizer
+from engine.config import VisionConfig
+from engine.detector import ScreenCardDetector
+from engine.game_ui import detect_game_ui_state
+from engine.template_bank import GlyphTemplateBank
+
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "durak_click"
+
+
+class DurakClickProfileTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.templates = GlyphTemplateBank()
+
+    def _read(self, name: str):
+        path = FIXTURES / name
+        self.assertTrue(path.is_file(), f"Missing Durak.click fixture: {path}")
+        frame = cv2.imread(str(path), cv2.IMREAD_COLOR)
+        self.assertIsNotNone(frame, f"Could not load Durak.click fixture: {path}")
+        return frame
+
+    def _analyze(self, name: str):
+        frame = self._read(name)
+        config = VisionConfig(
+            processing_width=1100,
+            min_card_area=1500,
+            max_candidates=48,
+            min_confidence=0.55,
+            hand_zone=(0.24, 0.78, 0.76, 0.985),
+            table_zone=(0.22, 0.25, 0.78, 0.70),
+            zones_custom=True,
+        )
+        detector = ScreenCardDetector(CardRecognizer(self.templates), config)
+        detections, diagnostics, _masks = detector.analyze(frame)
+        return detections, diagnostics
+
+    def test_central_turn_prompts_and_take_button_are_recognized(self):
+        opening = detect_game_ui_state(self._read("new.png"))
+        defending = detect_game_ui_state(self._read("screenshot-2026-12-27-22-52-33.png"))
+        your_turn = detect_game_ui_state(self._read("screenshot-2026-12-27-22-52-47.png"))
+
+        self.assertEqual(opening["prompt"], "unknown", opening)
+        self.assertEqual(defending["prompt"], "defend", defending)
+        self.assertTrue(defending["take_available"], defending)
+        self.assertEqual(your_turn["prompt"], "your_turn", your_turn)
+        self.assertFalse(your_turn["take_available"], your_turn)
+
+    def test_flat_hand_cards_and_central_table_card_are_separated(self):
+        opening, opening_diag = self._analyze("new.png")
+        defending, defending_diag = self._analyze("screenshot-2026-12-27-22-52-33.png")
+        your_turn, your_turn_diag = self._analyze("screenshot-2026-12-27-22-52-47.png")
+
+        def hand_cards(items):
+            return {f"{item.rank}{item.suit}" for item in items if item.zone == "hand"}
+
+        def table_cards(items):
+            return {f"{item.rank}{item.suit}" for item in items if item.zone == "table"}
+
+        self.assertEqual(
+            hand_cards(opening),
+            {"KH", "10H", "JC", "6D", "AS", "QS"},
+            msg=f"opening hand={hand_cards(opening)}; diagnostics={opening_diag}",
+        )
+        self.assertEqual(
+            table_cards(defending),
+            {"7C"},
+            msg=f"table={table_cards(defending)}; diagnostics={defending_diag}",
+        )
+        self.assertEqual(
+            hand_cards(defending),
+            {"KH", "10H", "JC", "6D", "AS", "QS"},
+            msg=f"defending hand={hand_cards(defending)}; diagnostics={defending_diag}",
+        )
+        self.assertEqual(
+            hand_cards(your_turn),
+            {"KH", "10H", "7D", "6D", "AS", "QS"},
+            msg=f"your-turn hand={hand_cards(your_turn)}; diagnostics={your_turn_diag}",
+        )
+        for diagnostics in (opening_diag, defending_diag, your_turn_diag):
+            self.assertTrue(diagnostics["fan_index"]["enabled"])
+            self.assertEqual(diagnostics["fan_index"]["index_edge_background"], "dark_canvas")
+
+    def test_status_prompt_selects_attacker_when_position_is_initialized(self):
+        from engine.advisor import CardObservation, DurakAdvisorController, VisionObservation
+        from game.cards import Card
+
+        hand = [
+            CardObservation(Card(rank, suit), 0.95, (index * 10, 800, index * 10 + 5, 820))
+            for index, (rank, suit) in enumerate(
+                [("K", "H"), ("10", "H"), ("J", "C"), ("6", "D"), ("A", "S"), ("Q", "S")]
+            )
+        ]
+        table = [CardObservation(Card("7", "C"), 0.95, (800, 370, 850, 470))]
+        controller = DurakAdvisorController()
+        controller.update_observation(VisionObservation(
+            hand=hand, table=table, trump_suit="S", trump_rank="3",
+            game_prompt="defend", take_available=True, frame_sequence=1,
+        ))
+        state = controller.initialize(trump_rank="3", opponent_count=6, attacker="auto")
+        self.assertEqual(state.attacker, "opponent")
+        self.assertEqual(state.phase, "defend")
+
+
+if __name__ == "__main__":
+    unittest.main()

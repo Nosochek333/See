@@ -12,6 +12,7 @@ import numpy as np
 
 from .card_recognizer import CardRecognizer, warp_card
 from .config import VisionConfig
+from .game_ui import detect_game_ui_state
 
 
 @dataclass(frozen=True)
@@ -856,21 +857,24 @@ class ScreenCardDetector:
         separate so a central table card can never be counted as part of the hand.
         """
         height, width = frame.shape[:2]
+        has_green_table = table_bounds is not None
         empty_diag = {
-            "enabled": bool(table_bounds), "zone": search_zone,
+            "enabled": True, "zone": search_zone,
             "components": 0, "pair_candidates": 0,
             "expected_hand_cards": 6 if search_zone == "hand" else 0,
             "missing_hand_cards": 6 if search_zone == "hand" else 0,
             "rank_role_components": 0, "suit_role_components": 0,
             "dual_role_components": 0, "rotation_retries": 0,
             "accepted": 0, "rejected": 0, "candidates": [],
-            "reason": None if table_bounds else "green_table_not_detected",
+            "reason": None if has_green_table else "green_table_not_detected_using_zone_bounds",
         }
-        if not table_bounds:
-            return [], empty_diag, {}
 
-        left = max(0, min(width, int(table_bounds[0])))
-        right = max(left, min(width, int(table_bounds[1])))
+        # This second game profile has a near-black canvas rather than green
+        # felt. The configured hand/table zones remain authoritative even when
+        # no green table can be found.
+        search_bounds = table_bounds if has_green_table else [0, width]
+        left = max(0, min(width, int(search_bounds[0])))
+        right = max(left, min(width, int(search_bounds[1])))
         # Native game captures use a widescreen 16:9 layout. Their hand index
         # strip is narrow and sits low; synthetic regression frames use a wider
         # vertical search region to preserve coverage of rotated edge cases.
@@ -905,6 +909,16 @@ class ScreenCardDetector:
             (hue >= 42) & (hue <= 90)
             & (saturation >= 70) & (value >= 45) & (value <= 190)
         ).astype(np.uint8) * 255
+        # Durak.click uses a very dark page canvas. Use it as the outside-edge
+        # reference when there is no green felt; the pale card paper is still
+        # required on the opposite side of the index glyphs.
+        dark_background_raw = (
+            (value <= 82) & (saturation <= 190)
+        ).astype(np.uint8) * 255
+        green_coverage = float(np.mean(green_raw > 0))
+        dark_coverage = float(np.mean(dark_background_raw > 0))
+        edge_background_raw = green_raw if green_coverage >= 0.02 else dark_background_raw
+        edge_background_mode = "green_felt" if green_coverage >= 0.02 else "dark_canvas"
         red_raw = (((hue <= 12) | (hue >= 168)) & (saturation >= 65) & (value >= 55)).astype(np.uint8) * 255
         black_raw = ((value <= 142) & (saturation <= 138)).astype(np.uint8) * 255
 
@@ -918,6 +932,8 @@ class ScreenCardDetector:
             f"{debug_prefix}_paper": paper,
             f"{debug_prefix}_paper_raw": paper_raw,
             f"{debug_prefix}_green_table": green_raw,
+            f"{debug_prefix}_dark_background": dark_background_raw,
+            f"{debug_prefix}_edge_background": edge_background_raw,
             f"{debug_prefix}_red_ink": color_masks["red"],
             f"{debug_prefix}_black_ink": color_masks["black"],
         }
@@ -1149,7 +1165,7 @@ class ScreenCardDetector:
                         cy - down_y * (offset + 7.0 * scale_for_frame) * side,
                     )
                     if (
-                        patch_ratio(green_raw, outside, radius=radius) >= 0.18
+                        patch_ratio(edge_background_raw, outside, radius=radius) >= 0.18
                         and patch_ratio(paper_raw, inside, radius=radius) >= 0.18
                     ):
                         return True
@@ -1695,6 +1711,9 @@ class ScreenCardDetector:
             "zone": search_zone,
             "search_region": [left, top, right, bottom],
             "index_edge_validation_enabled": edge_validation_enabled,
+            "index_edge_background": edge_background_mode,
+            "green_background_coverage": round(green_coverage, 4),
+            "dark_background_coverage": round(dark_coverage, 4),
             "index_edge_pairs_tested": edge_pairs_tested,
             "index_edge_pairs_rejected": edge_pairs_rejected,
             "index_edge_fallbacks": edge_validation_fallbacks,
@@ -2112,6 +2131,7 @@ class ScreenCardDetector:
         trump_diagnostics, trump_debug = self._detect_trump_suit(frame)
         diagnostics["trump"] = trump_diagnostics
         debug_masks.update(trump_debug)
+        diagnostics["game_ui"] = detect_game_ui_state(frame)
 
         fan_results, fan_diagnostics, fan_debug = self._detect_fan_indices(
             frame, green_bounds_full, [], executor=executor, search_zone="hand"

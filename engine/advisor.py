@@ -46,6 +46,9 @@ class VisionObservation:
     trump_confidence: float = 0.0
     opponent_count: int | None = None
     opponent_count_confidence: float = 0.0
+    game_prompt: str | None = None
+    game_prompt_confidence: float = 0.0
+    take_available: bool = False
     frame_sequence: int = 0
     warnings: list[str] = field(default_factory=list)
 
@@ -181,6 +184,20 @@ def extract_vision_observation(result, templates=None) -> VisionObservation:
     observation.table = unique_best(table_candidates)
 
     diagnostics = getattr(result, "diagnostics", {}) or {}
+    ui_state = diagnostics.get("game_ui", {}) or {}
+    observation.game_prompt = (
+        ui_state.get("prompt")
+        if ui_state.get("prompt") in {"your_turn", "defend"}
+        else None
+    )
+    observation.game_prompt_confidence = float(ui_state.get("confidence", 0.0) or 0.0)
+    observation.take_available = bool(ui_state.get("take_available", False))
+    if observation.game_prompt == "your_turn":
+        observation.warnings.append("Подсказка интерфейса: «Ваш ход!» (зелёный сигнал).")
+    elif observation.game_prompt == "defend":
+        observation.warnings.append("Подсказка интерфейса: «Бейтесь!» (красный сигнал).")
+    if observation.take_available:
+        observation.warnings.append("На экране доступна кнопка «Беру».")
     trump = diagnostics.get("trump", {}) or {}
     observation.trump_suit = _suit_to_engine(trump.get("suit") or "")
     observation.trump_rank = _rank_to_engine(trump.get("rank") or "")
@@ -236,6 +253,7 @@ class DurakAdvisorController:
             self.status = "Проверьте карты, козырь и число соперника, затем сформируйте позицию."
             return
         self._reconcile_live_changes()
+        self._sync_turn_from_ui()
         # The number printed on the UI is the post-action count. Apply it after
         # reconstructing visible plays, otherwise the same card would be
         # subtracted once by the rules engine and a second time by the OCR.
@@ -287,9 +305,18 @@ class DurakAdvisorController:
             raise ValueError("Открытый козырь уже отмечен на столе; проверьте его распознавание.")
 
         if attacker == "auto":
-            # The opponent's played cards normally occupy the upper/middle table
-            # area; the player's fan is the lower band.
-            attacker = "opponent" if table else "you"
+            # The new web client exposes the current action as a central prompt.
+            # Use it only when the prompt clearly distinguishes an opening turn
+            # from a defense; otherwise retain the original table-based fallback.
+            if table and (
+                self.observation.game_prompt == "defend"
+                or self.observation.take_available
+            ):
+                attacker = "opponent"
+            elif not table and self.observation.game_prompt == "your_turn":
+                attacker = "you"
+            else:
+                attacker = "opponent" if table else "you"
         if attacker not in {"you", "opponent"}:
             raise ValueError("Неизвестный атакующий игрок.")
 
@@ -363,6 +390,39 @@ class DurakAdvisorController:
             self.status = f"Ошибка расчёта: {exc}"
         self._cached_position_key = position_key
         return self.last_recommendations
+
+    def _sync_turn_from_ui(self) -> None:
+        """Apply only unambiguous Durak.click turn prompts to the two-player model."""
+        state = self.state
+        if state is None or self._awaiting_table_clear:
+            return
+
+        prompt = self.observation.game_prompt
+        take_available = self.observation.take_available
+        expected_attacker = None
+        expected_phase = None
+
+        if state.table and (prompt == "defend" or take_available):
+            expected_attacker = "opponent"
+            expected_phase = "defend"
+        elif not state.table and prompt == "your_turn":
+            expected_attacker = "you"
+            expected_phase = "attack"
+
+        if expected_attacker is None:
+            return
+        if state.attacker == expected_attacker and state.phase == expected_phase:
+            return
+
+        state.attacker = expected_attacker
+        state.phase = expected_phase
+        state.defender_hand_start = state.hand_count(state.defender)
+        self.status = (
+            "Роль хода уточнена по подсказке интерфейса: "
+            + ("нужно защищаться." if expected_attacker == "opponent" else "ваша атака.")
+        )
+        self._cached_position_key = None
+        self.recalculate()
 
     def _reconcile_live_changes(self) -> None:
         state = self.state

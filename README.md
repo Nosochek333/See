@@ -1,4 +1,4 @@
-# Card Screen Vision + Durak AI v0.7.0
+# Card Screen Vision + Durak AI v0.8.0
 
 Два режима одной программы для локальной игры в «Дурака» без ставок:
 
@@ -107,3 +107,14 @@ start.bat         запуск в Windows
 - The hand and table are separate editable rectangles. Press **F11** to edit: green is the hand, red is the table; drag a rectangle to move it and drag a corner to resize it. Press F11 again to save to `zones.json`. Saved zones are loaded on the next launch.
 - The advisor lists legal attack/defend, transfer, pickup and Bito choices. The Bito button is enabled when all visible attacks have been covered; after confirmation, stale table frames are ignored until the table clears.
 - Transfer events appearing together in one screen update are processed as a batch, with a matching-rank transfer card handled before other table changes.
+
+
+## Профиль нового интерфейса Durak.click
+
+Для текущего проекта используется горизонтальная рука с прямыми картами на тёмном фоне. Зоны по умолчанию задаются в `zones.json`: нижняя центральная полоса — ваша рука, центральная область — карты на столе. Их можно менять клавишей `F11`.
+
+Распознавание карт работает по полным прямоугольникам и по видимым индексам. Поиск индексов больше не требует обнаружения зелёного сукна: для нового интерфейса проверяется граница между светлой поверхностью карты и тёмным фоном.
+
+В центральной части экрана распознаются подсказки интерфейса `Ваш ход!` и `Бейтесь!`, а ниже — наличие синей кнопки `Беру`. Это классификация известных визуальных сигналов, а не произвольное чтение любого текста. Когда подсказка однозначна, она помогает выбрать атакующего/защищающегося в модели партии. Неоднозначные состояния остаются на ручной проверке.
+
+Три эталонных кадра Durak.click находятся в `tests/fixtures/durak_click/` и проверяются отдельными регрессионными тестами.
