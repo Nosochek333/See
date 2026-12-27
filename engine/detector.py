@@ -857,7 +857,7 @@ class ScreenCardDetector:
                     # glyph components, then let edge geometry and pairing
                     # reject portrait artwork.
                     valid_component = (
-                        22 <= area <= 1100 and 5 <= glyph_w <= 52 and 7 <= glyph_h <= 56
+                        22 <= area <= 820 and 5 <= glyph_w <= 52 and 7 <= glyph_h <= 56
                     )
                 else:
                     valid_component = (
@@ -1086,22 +1086,6 @@ class ScreenCardDetector:
                                 "baseline": horizontal_baseline,
                                 "gap": horizontal_gap,
                             })
-                    if 22.0 <= dy <= 82.0 and abs(dx) <= 60.0:
-                        vertical_angle = float(
-                            np.degrees(np.arctan2(-dx, dy))
-                        )
-                        vertical_gap = float(suit_box[1] - rank_box[3])
-                        if (
-                            20.0 <= distance <= 84.0
-                            and abs(vertical_angle) <= 42.0
-                        ):
-                            layouts.append({
-                                "layout": "vertical",
-                                "angle": vertical_angle,
-                                "center_angle": vertical_angle,
-                                "baseline": vertical_gap,
-                                "gap": float(abs(dx)),
-                            })
                 else:
                     if not (22.0 <= dx <= 82.0):
                         continue
@@ -1126,12 +1110,6 @@ class ScreenCardDetector:
                             "gap": horizontal_gap,
                         })
                 if not layouts:
-                    continue
-
-                # In this game the printed corner index is near the top edge
-                # of each fan card. Large pips/portrait ink lower inside the
-                # card can look like suits and form false rank/suit pairs.
-                if native_widescreen and max(ry, sy) > height * 0.82:
                     continue
 
                 for layout_option in layouts:
