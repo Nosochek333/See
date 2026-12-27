@@ -54,6 +54,9 @@ jobs:
           print("UPLOADED_SCREEN_TABLE", table)
           print("UPLOADED_SCREEN_ZONES", diagnostics.get("zones"))
           print("UPLOADED_SCREEN_FAN", diagnostics.get("fan_index"))
+          print("UPLOADED_SCREEN_TABLE_INDEX", diagnostics.get("table_index"))
+          if "table_index_components" in masks:
+              cv2.imwrite("screenshot-diagnostics/table_index_components.png", masks["table_index_components"])
           print("UPLOADED_SCREEN_TIMINGS_MS", diagnostics.get("timings_ms"))
           if "fan_components" in masks:
               cv2.imwrite("screenshot-diagnostics/fan_components.png", masks["fan_components"])
