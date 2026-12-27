@@ -1254,6 +1254,7 @@ class ScreenCardDetector:
                 # expose indices deeper in the frame.
                 if (
                     search_zone == "hand"
+                    and has_green_table
                     and native_widescreen and width >= 1600 and height >= 900
                     and max(ry, sy) > height * 0.82
                 ):
