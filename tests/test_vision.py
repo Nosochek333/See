@@ -17,6 +17,39 @@ class VisionTests(unittest.TestCase):
     def setUpClass(cls):
         cls.bank = GlyphTemplateBank()
 
+    def test_fast_fan_masks_match_legacy_numpy_masks_exactly(self):
+        rng = np.random.default_rng(20261227)
+        hsv = rng.integers(0, 256, size=(240, 320, 3), dtype=np.uint8)
+        hue, saturation, value = cv2.split(hsv)
+
+        expected = {
+            "paper": ((value >= 172) & (saturation <= 128)).astype(np.uint8) * 255,
+            "green": (
+                (hue >= 42) & (hue <= 90)
+                & (saturation >= 70) & (value >= 45) & (value <= 190)
+            ).astype(np.uint8) * 255,
+            "red": (
+                ((hue <= 12) | (hue >= 168))
+                & (saturation >= 65) & (value >= 55)
+            ).astype(np.uint8) * 255,
+            "black": ((value <= 142) & (saturation <= 138)).astype(np.uint8) * 255,
+        }
+        actual = ScreenCardDetector._fan_raw_masks(hsv)
+        for name, reference_mask in expected.items():
+            with self.subTest(mask=name):
+                np.testing.assert_array_equal(actual[name], reference_mask)
+
+    def test_find_contours_does_not_mutate_source_mask(self):
+        mask = np.zeros((240, 180), dtype=np.uint8)
+        cv2.rectangle(mask, (12, 15), (122, 205), 255, thickness=-1)
+        original = mask.copy()
+        detector = ScreenCardDetector.__new__(ScreenCardDetector)
+
+        detector._extract_mask_candidates(
+            "test", mask, scale=1.0, min_area=100.0, max_area=50000.0
+        )
+        np.testing.assert_array_equal(mask, original)
+
 
     def test_screen_000_detects_all_six_hand_cards_and_exposed_trump(self):
         image_path = Path(__file__).resolve().parents[1] / "screenshots" / "000.jpg"
@@ -619,6 +652,8 @@ class VisionTests(unittest.TestCase):
         self.assertGreaterEqual(fan_diag["rank_role_components"], 6)
         self.assertGreaterEqual(fan_diag["suit_role_components"], 6)
         self.assertIn("fan_components", masks)
+        expected_roi_height = int(900 * 0.93) - int(900 * 0.57)
+        self.assertEqual(masks["fan_components"].shape[:2], (expected_roi_height, 1200))
         self.assertTrue(all(item.confidence >= 0.60 for item in found))
 
     def test_detects_partially_hidden_cards_in_a_steep_fan(self):
