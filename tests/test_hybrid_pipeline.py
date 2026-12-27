@@ -15,7 +15,6 @@ class _HybridDetector:
         "Config",
         (),
         {
-            "recognition_interval_ms": 200,
             "recognition_workers": 1,
             "pipeline_workers_per_stage": 1,
             "pipeline_queue_size": 2,
@@ -29,6 +28,7 @@ class _HybridDetector:
         self.reset_calls = 0
 
     def analyze(self, frame, executor=None):
+        time.sleep(0.008)
         with self.lock:
             self.recognition_calls += 1
         return [], {
@@ -54,7 +54,7 @@ class _HybridDetector:
 
 
 class HybridPipelineTests(unittest.TestCase):
-    def test_tracking_updates_every_frame_while_full_recognition_is_rate_limited(self):
+    def test_full_recognition_runs_continuously_without_a_rate_cap(self):
         stop_event = threading.Event()
         output = queue.Queue(maxsize=1)
         detector = _HybridDetector()
@@ -71,22 +71,21 @@ class HybridPipelineTests(unittest.TestCase):
             worker = CaptureWorker(detector, 5, output, stop_event)
             worker.start()
             try:
-                time.sleep(0.48)
+                time.sleep(0.32)
             finally:
                 stop_event.set()
                 worker.join(timeout=3.0)
 
         self.assertFalse(worker.is_alive())
         self.assertGreaterEqual(frame_counter["value"], 20)
-        self.assertGreater(detector.tracking_calls, detector.recognition_calls * 3)
-        self.assertGreaterEqual(detector.recognition_calls, 2)
-        self.assertLessEqual(detector.recognition_calls, 4)
+        self.assertGreater(detector.tracking_calls, detector.recognition_calls)
+        self.assertGreaterEqual(detector.recognition_calls, 8)
         self.assertGreaterEqual(detector.reset_calls, 1)
 
         latest = output.get_nowait()
         self.assertEqual(latest.diagnostics["pipeline"]["mode"], "contour_tracking")
         self.assertIn("tracking_fps", latest.diagnostics["pipeline"])
-        self.assertIn("full_recognition_interval_ms", latest.diagnostics["pipeline"])
+        self.assertIn("full_recognition_fps", latest.diagnostics["pipeline"])
 
 
 if __name__ == "__main__":

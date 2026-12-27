@@ -1812,7 +1812,10 @@ class ScreenCardDetector:
                 bbox=bbox,
                 zone=(
                     "table"
-                    if frame.shape[0] * 0.18 <= (bbox[1] + bbox[3]) * 0.5 <= frame.shape[0] * 0.72
+                    if (
+                        frame.shape[0] * 0.18 <= (bbox[1] + bbox[3]) * 0.5 <= frame.shape[0] * 0.72
+                        and frame.shape[1] * 0.16 <= (bbox[0] + bbox[2]) * 0.5 <= frame.shape[1] * 0.82
+                    )
                     else "unknown"
                 ),
             )
@@ -2061,6 +2064,19 @@ class ScreenCardDetector:
                     fan_replaced += 1
                     fan_item_status = "replaced_mismatched_full_card"
                 else:
+                    # Even when full-card OCR wins the rank/suit decision,
+                    # the fan-index evidence fixes this object's zone as hand.
+                    merged_results[match_index] = CardDetection(
+                        rank=old.rank,
+                        suit=old.suit,
+                        confidence=old.confidence,
+                        rank_confidence=old.rank_confidence,
+                        suit_confidence=old.suit_confidence,
+                        quad=old.quad,
+                        bbox=old.bbox,
+                        anchor=fan_item.anchor,
+                        zone="hand",
+                    )
                     fan_duplicates += 1
                     fan_item_status = "duplicate_full_card"
             else:
