@@ -696,7 +696,7 @@ class ScreenCardDetector:
             durak_diag, durak_debug = self._detect_durak_click_exposed_trump(frame)
             if durak_diag.get("detected"):
                 return durak_diag, durak_debug
-            return diag, {"trump_deck_search": blue, **durak_debug}
+            return durak_diag, {"trump_deck_search": blue, **durak_debug}
 
         candidates.sort(key=lambda item: item[0], reverse=True)
         deck_bbox = candidates[0][1]
@@ -939,6 +939,8 @@ class ScreenCardDetector:
                     "rank_angle": rank_best[2],
                     "suit": suit_best[1], "suit_confidence": suit_best[0],
                     "suit_angle": suit_best[2],
+                    "rank_scores": rank_options,
+                    "suit_scores": suit_options,
                 })
 
             for rank_component in components:
@@ -987,6 +989,16 @@ class ScreenCardDetector:
         if best_pair is None:
             empty["paper_ratio"] = round(paper_ratio, 4)
             empty["status"] = "durak_click_trump_glyphs_not_paired"
+            empty["component_candidates"] = [
+                {
+                    "bbox": list(item["bbox"]),
+                    "area": item["area"],
+                    "rank_scores": item["rank_scores"],
+                    "suit_scores": item["suit_scores"],
+                }
+                for family_components in [components]
+                for item in family_components
+            ]
             return empty, debug
 
         result = {**empty, **best_pair[1]}
