@@ -250,7 +250,7 @@ class DurakAdvisorController:
             return
         self._last_processed_sequence = observation.frame_sequence
         if self.state is None:
-            self.status = "Проверьте карты, козырь и число соперника, затем сформируйте позицию."
+            self.status = "Ожидаю распознавания руки, козыря и карт соперника."
             return
         self._reconcile_live_changes()
         self._sync_turn_from_ui()
@@ -904,7 +904,7 @@ class DurakAdvisorPanel:
         state = self.controller.state
         if state is None:
             self.stock_var.set("—")
-            self.best_var.set("Проверьте поля и нажмите «Сформировать позицию».")
+            self.best_var.set("Ожидаю распознавания карт, козыря и соперника.")
             self.explanation_var.set("\n".join(obs.warnings))
             self.actions_var.set("")
             self.pass_button.configure(state="disabled")
@@ -948,14 +948,26 @@ class DurakAdvisorPanel:
             "pass": "ЗАВЕРШИТЬ АТАКУ",
         }
         card_text = f" — {full_card_name(best.card).upper()}" if best.card else ""
-        self.best_var.set(action_names.get(best.action, best.action.upper()) + card_text)
+        best_action_text = action_names.get(best.action, best.action.upper()) + card_text
+        if (
+            best.action == "defend" and best.card is not None
+            and best.card.suit == state.trump_card.suit
+        ):
+            best_action_text = f"ЗАЩИТИТЬ КОЗЫРЕМ — {full_card_name(best.card).upper()}"
+        self.best_var.set(best_action_text)
         probability = (
             f"\nВероятность по модели: {best.probability * 100:.1f}%"
             if best.probability is not None else ""
         )
         warnings_text = "\n".join(obs.warnings)
+        trump_note = ""
+        if (
+            best.action == "defend" and best.card is not None
+            and best.card.suit == state.trump_card.suit
+        ):
+            trump_note = f"\n\nКОЗЫРНАЯ КАРТА ДЛЯ ОТБОЯ: {full_card_name(best.card).upper()}."
         self.explanation_var.set(
-            best.explanation + probability
+            best.explanation + trump_note + probability
             + (f"\n\nПРОВЕРКА: {warnings_text}" if warnings_text else "")
         )
         action_names = {
