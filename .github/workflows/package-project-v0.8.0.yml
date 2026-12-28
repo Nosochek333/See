@@ -16,6 +16,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: package-v0.8.0
+          fetch-depth: 0
 
       - name: Build and verify ZIP
         shell: bash
