@@ -26,14 +26,14 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Create project folder and package it
         run: |
-          mkdir -p "$RUNNER_TEMP/See_v0.8.0"
-          tar --exclude=.git --exclude='*/__pycache__' --exclude='*.pyc' --exclude=debug --exclude=logs -cf - . | tar -xf - -C "$RUNNER_TEMP/See_v0.8.0"
+          mkdir -p "$RUNNER_TEMP/See_v0.8.1"
+          tar --exclude=.git --exclude='*/__pycache__' --exclude='*.pyc' --exclude=debug --exclude=logs -cf - . | tar -xf - -C "$RUNNER_TEMP/See_v0.8.1"
           cd "$RUNNER_TEMP"
-          zip -qr "$GITHUB_WORKSPACE/See_v0.8.0.zip" See_v0.8.0
+          zip -qr "$GITHUB_WORKSPACE/See_v0.8.1.zip" See_v0.8.1
       - name: Upload tested archive
         uses: actions/upload-artifact@v4
         with:
-          name: See-v0.8.0
-          path: See_v0.8.0.zip
+          name: See-v0.8.1
+          path: See_v0.8.1.zip
           if-no-files-found: error
           retention-days: 7
