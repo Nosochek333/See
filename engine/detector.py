@@ -226,9 +226,10 @@ def _classify_partial_trump_suit(
         and solidity >= 0.82
         and 0.30 <= fill_ratio <= 0.78
         and 0.45 <= aspect <= 1.80
+        and visible_area >= max(40, int(binary.size * 0.12))
         and not touches_crop_border
-        # A genuine fully exposed triangle is one continuous pip. Several
-        # disconnected rounded fragments are more consistent with petals.
+        # A genuine fully exposed triangle is one continuous pip of meaningful
+        # size. Tiny pixel fragments can be a heart lobe and must not become D/S.
         and len(closed_components) == 1
     )
 
@@ -1264,51 +1265,57 @@ class ScreenCardDetector:
             for rank_component in components:
                 if rank_component["touches_roi_border"]:
                     continue
-                if rank_component["rank_confidence"] < 0.68:
-                    continue
-                if rank_component["rank"] not in {
-                    "6", "7", "8", "9", "10", "J", "Q", "K", "A"
-                }:
-                    continue
-                for suit_component in components:
-                    if (
-                        suit_component is rank_component
-                        or suit_component["touches_roi_border"]
-                        or suit_component["suit_confidence"] < 0.40
-                    ):
+                for rank_confidence, rank_value, rank_angle in rank_component["rank_scores"]:
+                    if rank_confidence < 0.60 or rank_value not in {
+                        "6", "7", "8", "9", "10", "J", "Q", "K", "A"
+                    }:
                         continue
-                    if rank_component["rank_angle"] != suit_component["suit_angle"]:
-                        continue
-                    rx1, ry1, rx2, ry2 = rank_component["local_bbox"]
-                    sx1, sy1, sx2, sy2 = suit_component["local_bbox"]
-                    rank_cy = (ry1 + ry2) * 0.5
-                    suit_cy = (sy1 + sy2) * 0.5
-                    y_tolerance = max(ry2 - ry1, sy2 - sy1) * 0.48
-                    horizontal_gap = rx1 - sx2
-                    if abs(rank_cy - suit_cy) > y_tolerance:
-                        continue
-                    if not (-2 * scale <= horizontal_gap <= crop.shape[1] * 0.30):
-                        continue
-                    score = (
-                        rank_component["rank_confidence"] * 0.55
-                        + suit_component["suit_confidence"] * 0.45
-                    )
-                    payload = {
-                        "rank": rank_component["rank"],
-                        "suit": suit_component["suit"],
-                        "rank_confidence": rank_component["rank_confidence"],
-                        "suit_confidence": suit_component["suit_confidence"],
-                        "confidence": min(
-                            rank_component["rank_confidence"],
-                            suit_component["suit_confidence"],
-                        ),
-                        "rotation_degrees": rank_component["rank_angle"],
-                        "rank_symbol_bbox": list(rank_component["bbox"]),
-                        "symbol_bbox": list(suit_component["bbox"]),
-                        "ink_family": family_name,
-                    }
-                    if best_pair is None or score > best_pair[0]:
-                        best_pair = (score, payload)
+                    for suit_component in components:
+                        if (
+                            suit_component is rank_component
+                            or suit_component["touches_roi_border"]
+                        ):
+                            continue
+                        rx1, ry1, rx2, ry2 = rank_component["local_bbox"]
+                        sx1, sy1, sx2, sy2 = suit_component["local_bbox"]
+                        rank_cy = (ry1 + ry2) * 0.5
+                        suit_cy = (sy1 + sy2) * 0.5
+                        y_tolerance = max(ry2 - ry1, sy2 - sy1) * 0.55
+                        horizontal_gap = rx1 - sx2
+
+                        # The card is sideways in the source frame: its suit
+                        # marker is immediately left of the rank. Evaluate each
+                        # shared rotation rather than requiring each component's
+                        # independently-best HOG angle to happen to be identical.
+                        if abs(rank_cy - suit_cy) > y_tolerance:
+                            continue
+                        if not (-2 * scale <= horizontal_gap <= crop.shape[1] * 0.30):
+                            continue
+
+                        for suit_confidence, suit_value, suit_angle in suit_component["suit_scores"]:
+                            if suit_angle != rank_angle or suit_confidence < 0.40:
+                                continue
+                            score = (
+                                float(rank_confidence) * 0.55
+                                + float(suit_confidence) * 0.45
+                            )
+                            payload = {
+                                "rank": rank_value,
+                                "suit": suit_value,
+                                "rank_confidence": float(rank_confidence),
+                                "suit_confidence": float(suit_confidence),
+                                "confidence": min(
+                                    float(rank_confidence),
+                                    float(suit_confidence),
+                                ),
+                                "rotation_degrees": int(rank_angle),
+                                "rank_symbol_bbox": list(rank_component["bbox"]),
+                                "symbol_bbox": list(suit_component["bbox"]),
+                                "ink_family": family_name,
+                            }
+                            if best_pair is None or score > best_pair[0]:
+                                best_pair = (score, payload)
+
 
         # Fallback for card corners covered by the deck. Use each plausible
         # rank/rotation hypothesis, then read the suit pip below the deskewed
