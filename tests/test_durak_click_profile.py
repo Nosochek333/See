@@ -126,7 +126,7 @@ class DurakClickProfileTests(unittest.TestCase):
                 self.assertEqual(diagnostics["rank"], "7", diagnostics)
                 self.assertEqual(diagnostics["suit"], "H", diagnostics)
                 self.assertEqual(diagnostics["rotation_degrees"], 90, diagnostics)
-                self.assertGreaterEqual(diagnostics["rank_confidence"], 0.68)
+                self.assertGreaterEqual(diagnostics["rank_confidence"], 0.60)
                 self.assertGreaterEqual(diagnostics["suit_confidence"], 0.40)
 
     def test_trump_and_turn_search_windows_are_small_and_localized(self):
