@@ -1,4 +1,4 @@
-# Card Screen Vision + Durak AI v0.8.6
+# Card Screen Vision + Durak AI v0.8.7
 
 Два режима одной программы для локальной игры в «Дурака» без ставок:
 
@@ -127,6 +127,11 @@ start.bat         запуск в Windows
 Три исторических кадра Durak.click отдельно проверяют распознавание боковой карты на своей прежней позиции. Отдельный тест проверяет, что поставляемый `config.ini` и значения по умолчанию действительно применяют новое окно `x: 0.03–0.08`, `y: 0.224–0.392`.
 
 
-## v0.8.6 — lowered trump search window
+## v0.8.7 — lowered trump search window
 
 По журналу запуска теперь явно записывается путь к `config.ini`, нормализованное активное окно козыря и состояние резервного поиска. Это позволяет сразу проверить, что программа читает нужный конфигурационный файл.
+
+
+## v0.8.7 — partial trump recognition and dark-deck ROI
+
+The configured Durak.click ROI is authoritative. When template pairing cannot identify the rank and suit together, the detector now uses the partial-shape classifier; this fallback is no longer calculated and then discarded. The red heart contour accepts the close two-lobe shape visible on the half-covered sideways card. The face-presence threshold is reduced so a narrow exposed paper area can still be analysed. The unrelated legacy blue-deck detector is not used as a fallback for the dark Durak.click deck.
