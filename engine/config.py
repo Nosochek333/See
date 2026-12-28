@@ -29,10 +29,14 @@ class VisionConfig:
     table_zone: tuple[float, float, float, float] = (0.08, 0.28, 0.92, 0.68)
     zones_custom: bool = False
     zones_path: str = "zones.json"
+    # Normalized search rectangle for the exposed trump card: x1, y1, x2, y2.
+    trump_roi: tuple[float, float, float, float] = DEFAULT_TRUMP_ROI
+    trump_roi_legacy_fallback: bool = False
 
 
 DEFAULT_HAND_ZONE = (0.08, 0.68, 0.92, 0.95)
 DEFAULT_TABLE_ZONE = (0.08, 0.28, 0.92, 0.68)
+DEFAULT_TRUMP_ROI = (0.22, 0.51, 0.40, 0.66)
 
 
 def _normalize_zone(value, default):
@@ -71,6 +75,9 @@ def load_config(path: Path) -> VisionConfig:
     screen = parser["screen"] if parser.has_section("screen") else {}
     overlay = parser["overlay"] if parser.has_section("overlay") else {}
     advisor = parser["advisor"] if parser.has_section("advisor") else {}
+    trump_detection = (
+        parser["trump_detection"] if parser.has_section("trump_detection") else {}
+    )
 
     def get_int(section, key: str, default: int, low: int, high: int) -> int:
         try:
@@ -89,6 +96,13 @@ def load_config(path: Path) -> VisionConfig:
     def get_bool(section, key: str, default: bool) -> bool:
         value = str(section.get(key, str(default))).strip().lower()
         return value in {"1", "true", "yes", "on"}
+
+    trump_roi = _normalize_zone((
+        get_float(trump_detection, "roi_x1", DEFAULT_TRUMP_ROI[0], 0.0, 0.95),
+        get_float(trump_detection, "roi_y1", DEFAULT_TRUMP_ROI[1], 0.0, 0.95),
+        get_float(trump_detection, "roi_x2", DEFAULT_TRUMP_ROI[2], 0.05, 1.0),
+        get_float(trump_detection, "roi_y2", DEFAULT_TRUMP_ROI[3], 0.05, 1.0),
+    ), DEFAULT_TRUMP_ROI)
 
     zones_path = path.with_name("zones.json")
     hand_zone = DEFAULT_HAND_ZONE
@@ -122,4 +136,8 @@ def load_config(path: Path) -> VisionConfig:
         table_zone=table_zone,
         zones_custom=zones_custom,
         zones_path=str(zones_path),
+        trump_roi=trump_roi,
+        trump_roi_legacy_fallback=get_bool(
+            trump_detection, "legacy_fallback", False
+        ),
     )
