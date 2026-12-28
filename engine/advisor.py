@@ -276,8 +276,6 @@ class DurakAdvisorController:
     def initialize(
         self,
         *,
-        trump_rank: str,
-        opponent_count: int,
         deck_size: int = 36,
         deck_count: int | None = None,
         variant: str = "transfer",
@@ -286,7 +284,8 @@ class DurakAdvisorController:
         hand = [item.card for item in self.observation.hand]
         table = [item.card for item in self.observation.table]
         trump_suit = self.observation.trump_suit
-        rank = _rank_to_engine(trump_rank)
+        rank = self.observation.trump_rank
+        opponent_count = self.observation.opponent_count
         if not hand:
             raise ValueError("Не вижу вашу руку. Убедитесь, что веер находится в кадре.")
         if len(hand) != len(set(hand)):
@@ -294,9 +293,11 @@ class DurakAdvisorController:
         if not trump_suit:
             raise ValueError("Не распознана масть открытого козыря.")
         if not rank:
-            raise ValueError("Укажите достоинство открытого козыря.")
+            raise ValueError("Не удалось распознать достоинство открытого козыря.")
+        if opponent_count is None:
+            raise ValueError("Не удалось автоматически определить количество карт соперника.")
         if not 0 <= opponent_count <= 36:
-            raise ValueError("Количество карт соперника должно быть от 0 до 36.")
+            raise ValueError("Распознанное количество карт соперника вне диапазона 0–36.")
 
         trump_card = Card(rank, trump_suit)
         if trump_card in hand:
@@ -717,29 +718,16 @@ class DurakAdvisorPanel:
         )
         settings.pack(fill="x", padx=12, pady=7)
 
-        self.trump_rank_var = tk.StringVar(value="?")
-        self.opponent_count_var = tk.StringVar(value="6")
         self.deck_size_var = tk.StringVar(value="36")
         self.deck_count_var = tk.StringVar(value="")
         self.variant_var = tk.StringVar(value="transfer")
         self.attacker_var = tk.StringVar(value="auto")
 
-        row = tk.Frame(settings, bg=bg)
-        row.pack(fill="x", padx=7, pady=4)
-        tk.Label(row, text="Ранг козыря", bg=bg, fg=text).pack(side="left")
-        ttk.Combobox(
-            row, textvariable=self.trump_rank_var,
-            values=("6", "7", "8", "9", "10", "в", "д", "к", "т"),
-            width=6, state="readonly",
-        ).pack(side="right")
-
-        row = tk.Frame(settings, bg=bg)
-        row.pack(fill="x", padx=7, pady=4)
-        tk.Label(row, text="Карт у соперника", bg=bg, fg=text).pack(side="left")
-        tk.Spinbox(
-            row, from_=0, to=36, textvariable=self.opponent_count_var,
-            width=6, font=("Segoe UI", 10),
-        ).pack(side="right")
+        tk.Label(
+            settings,
+            text="Козырь и карты соперника определяются автоматически.",
+            bg=bg, fg=muted, justify="left", wraplength=330,
+        ).pack(fill="x", padx=7, pady=5)
 
         row = tk.Frame(settings, bg=bg)
         row.pack(fill="x", padx=7, pady=4)
@@ -848,10 +836,7 @@ class DurakAdvisorPanel:
 
     def initialize(self) -> None:
         try:
-            opponent_count = int(self.opponent_count_var.get())
             state = self.controller.initialize(
-                trump_rank=self.trump_rank_var.get(),
-                opponent_count=opponent_count,
                 deck_size=int(self.deck_size_var.get()),
                 deck_count=(
                     int(self.deck_count_var.get())
@@ -897,26 +882,24 @@ class DurakAdvisorPanel:
         obs = self.latest_observation
         self.hand_var.set("  ".join(str(item.card) for item in obs.hand) or "—")
         self.table_var.set("  ".join(str(item.card) for item in obs.table) or "—")
-        trump_text = "—"
+        trump_text = "НЕ РАСПОЗНАН"
         if obs.trump_suit:
-            rank = obs.trump_rank or self.trump_rank_var.get()
-            if rank and rank != "?":
+            suit_name = {
+                "п": "ПИКИ", "ч": "ЧЕРВИ", "б": "БУБНЫ", "к": "КРЕСТИ",
+            }.get(obs.trump_suit, obs.trump_suit.upper())
+            if obs.trump_rank:
                 try:
-                    trump_text = full_card_name(Card(rank, obs.trump_suit)).upper()
+                    trump_text = full_card_name(Card(obs.trump_rank, obs.trump_suit)).upper()
                 except (KeyError, ValueError):
-                    trump_text = f"{rank}{obs.trump_suit}"
+                    trump_text = f"{obs.trump_rank}{obs.trump_suit}"
             else:
-                trump_text = f"МАСТЬ: {obs.trump_suit}"
+                trump_text = f"МАСТЬ: {suit_name}"
         self.trump_var.set(trump_text)
-        if obs.trump_rank and self.trump_rank_var.get() == "?":
-            self.trump_rank_var.set(obs.trump_rank)
         self.opponent_var.set(
             str(obs.opponent_count)
             if obs.opponent_count is not None
-            else self.opponent_count_var.get() + " (ручное значение)"
+            else "НЕ РАСПОЗНАН"
         )
-        if obs.opponent_count is not None and self.controller.state is None:
-            self.opponent_count_var.set(str(obs.opponent_count))
 
         state = self.controller.state
         if state is None:
