@@ -1,0 +1,41 @@
+name: package-project
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build project ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(tr -d '\r\n' < VERSION)"
+          ARCHIVE="See_Durak_AI_v${VERSION}.zip"
+          zip -r "dist/${ARCHIVE}" . \
+            -x ".git/*" \
+               "*/__pycache__/*" \
+               "*.pyc" \
+               ".venv/*" \
+               "venv/*" \
+               "debug/*" \
+               "dist/*"
+          test -s "dist/${ARCHIVE}"
+          unzip -t "dist/${ARCHIVE}"
+
+      - name: Upload project ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: See-Durak-AI-project
+          path: dist/See_Durak_AI_v*.zip
+          if-no-files-found: error
+          retention-days: 7
