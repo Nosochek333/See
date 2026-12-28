@@ -153,15 +153,27 @@ def _classify_partial_trump_suit(
     if family == "red":
         if heart_cleft:
             suit, confidence, rule = "H", 0.78, "two_visible_heart_lobes"
+        elif (
+            visible_components <= 2
+            and 3 <= polygon_vertices <= 5
+            and solidity >= 0.72
+        ):
+            # The red diamond mark is described as fully visible even when
+            # the card itself is half-covered: require a coherent angular pip.
+            suit, confidence, rule = "D", 0.76, "complete_red_angular_pip"
         else:
-            # The user-confirmed exposed red diamond pip remains angular and
-            # fully visible even when the rest of the card face is covered.
-            suit, confidence, rule = "D", 0.73, "red_angular_pip"
+            suit, confidence, rule = None, 0.0, "red_fragment_not_distinctive"
     else:
         if visible_components >= 3 or peaks >= 3:
             suit, confidence, rule = "C", 0.76, "three_club_petals"
+        elif (
+            visible_components <= 2
+            and 3 <= polygon_vertices <= 5
+            and solidity >= 0.72
+        ):
+            suit, confidence, rule = "S", 0.76, "complete_black_triangle"
         else:
-            suit, confidence, rule = "S", 0.73, "black_spade_triangle"
+            suit, confidence, rule = None, 0.0, "black_fragment_not_distinctive"
 
     return suit, confidence, {
         "rule": rule,
