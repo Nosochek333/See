@@ -131,6 +131,40 @@ def detect_opponent_card_count(frame: np.ndarray, templates) -> tuple[int | None
         number = int(rank)
         if 0 <= number <= 36 and confidence >= 0.48:
             return number, float(confidence)
+
+    # Durak.click in the current dark-table layout does not print the opponent
+    # count beside the name. Count the exposed top corners of the overlapping
+    # card backs instead. Their bright gray checkerboard borders form separate
+    # peaks across a narrow horizontal projection.
+    fan_x1, fan_x2 = int(width * 0.40), int(width * 0.55)
+    fan_y1, fan_y2 = int(height * 0.18), int(height * 0.26)
+    fan = frame[fan_y1:fan_y2, fan_x1:fan_x2]
+    if fan.size:
+        gray_fan = cv2.cvtColor(fan, cv2.COLOR_BGR2GRAY)
+        top_band = gray_fan[:max(1, int(gray_fan.shape[0] * 0.65)), :]
+        projection = np.count_nonzero(top_band >= 45, axis=0).astype(np.float32)
+        smooth = cv2.GaussianBlur(
+            projection.reshape(1, -1), (1, 3), 0
+        ).reshape(-1)
+        min_distance = max(3, int(round(width / 1919.0 * 5)))
+        candidates = [
+            (float(smooth[index]), index)
+            for index in range(1, len(smooth) - 1)
+            if smooth[index] >= smooth[index - 1]
+            and smooth[index] > smooth[index + 1]
+            and smooth[index] >= max(4.0, top_band.shape[0] * 0.07)
+        ]
+        selected: list[tuple[float, int]] = []
+        for strength, position in sorted(candidates, reverse=True):
+            if all(abs(position - old_position) >= min_distance
+                   for _old_strength, old_position in selected):
+                selected.append((strength, position))
+        fan_count = len(selected)
+        if 2 <= fan_count <= 12:
+            weakest_peak = min(strength for strength, _position in selected)
+            fan_confidence = min(0.82, 0.50 + weakest_peak / 45.0)
+            return fan_count, float(fan_confidence)
+
     return None, float(confidence)
 
 
