@@ -1099,8 +1099,10 @@ class ScreenCardDetector:
         scale = max(0.5, min(width / 1919.0, height / 1079.0))
 
         all_debug_components: list[dict[str, Any]] = []
+        family_masks: dict[str, np.ndarray] = {}
         for family_name, family_mask_bool, allowed_suits in families:
             family_mask = family_mask_bool.astype(np.uint8) * 255
+            family_masks[family_name] = family_mask
             family_mask = cv2.morphologyEx(
                 family_mask, cv2.MORPH_CLOSE,
                 cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)),
@@ -1193,7 +1195,112 @@ class ScreenCardDetector:
                     if best_pair is None or score > best_pair[0]:
                         best_pair = (score, payload)
 
+        # Fallback for card corners that are covered by the deck: classify
+        # the complete rank first, rotate the suit neighbourhood by the rank's
+        # detected orientation, then use the visible partial suit silhouette.
+        best_partial: tuple[float, dict[str, Any]] | None = None
+        partial_debug_region = None
+        partial_debug_mask = None
+        partial_debug_metrics: list[dict[str, Any]] = []
+        for rank_component in all_debug_components:
+            if rank_component["rank_confidence"] < 0.68:
+                continue
+            if rank_component["rank"] not in {
+                "6", "7", "8", "9", "10", "J", "Q", "K", "A"
+            }:
+                continue
+            family_name = rank_component["family"]
+            source_mask = family_masks.get(family_name)
+            if source_mask is None:
+                continue
+
+            angle = int(rank_component["rank_angle"])
+            oriented_mask = np.rot90(source_mask, angle // 90).copy()
+            rx1, ry1, rx2, ry2 = _rotate_bbox_ccw(
+                tuple(rank_component["local_bbox"]),
+                source_mask.shape,
+                angle,
+            )
+            rank_width = max(1, rx2 - rx1)
+            rank_height = max(1, ry2 - ry1)
+            rank_cy = (ry1 + ry2) * 0.5
+
+            # In the sideways index, the suit mark sits beside (to the left
+            # of) the fully exposed rank. Include a little overlap allowance
+            # for cut/anti-aliased pixels without including the rank itself.
+            suit_reach = max(
+                int(round(rank_width * 3.4)),
+                int(round(rank_height * 1.65)),
+                int(round(18 * scale)),
+            )
+            suit_x1 = max(0, rx1 - suit_reach)
+            suit_x2 = max(suit_x1 + 1, rx1)
+            suit_half_height = max(
+                int(round(rank_height * 0.95)),
+                int(round(rank_width * 1.10)),
+                int(round(10 * scale)),
+            )
+            suit_y1 = max(0, int(round(rank_cy - suit_half_height)))
+            suit_y2 = min(
+                oriented_mask.shape[0],
+                int(round(rank_cy + suit_half_height)),
+            )
+            suit_region = oriented_mask[suit_y1:suit_y2, suit_x1:suit_x2]
+            suit, suit_confidence, shape_metrics = _classify_partial_trump_suit(
+                suit_region, family_name
+            )
+            partial_debug_metrics.append({
+                "rank": rank_component["rank"],
+                "rank_confidence": round(float(rank_component["rank_confidence"]), 4),
+                "rank_angle": angle,
+                "family": family_name,
+                "suit": suit,
+                "suit_confidence": round(float(suit_confidence), 4),
+                "suit_region": [suit_x1, suit_y1, suit_x2, suit_y2],
+                **shape_metrics,
+            })
+            if partial_debug_region is None or suit_confidence > 0:
+                partial_debug_region = suit_region.copy()
+                partial_debug_mask = (suit_region > 0).astype(np.uint8) * 255
+            if suit is None:
+                continue
+
+            score = (
+                float(rank_component["rank_confidence"]) * 0.58
+                + float(suit_confidence) * 0.42
+            )
+            payload = {
+                "rank": rank_component["rank"],
+                "suit": suit,
+                "rank_confidence": float(rank_component["rank_confidence"]),
+                "suit_confidence": float(suit_confidence),
+                "confidence": min(
+                    float(rank_component["rank_confidence"]),
+                    float(suit_confidence),
+                ),
+                "rotation_degrees": angle,
+                "rank_symbol_bbox": list(rank_component["bbox"]),
+                "symbol_bbox": list(rank_component["bbox"]),
+                "ink_family": family_name,
+                "suit_method": "partial_shape",
+                "suit_shape_metrics": shape_metrics,
+            }
+            if best_partial is None or score > best_partial[0]:
+                best_partial = (score, payload)
+
+        if best_partial is not None and (
+            best_pair is None or best_partial[0] > best_pair[0]
+        ):
+            best_pair = best_partial
+
+        if partial_debug_region is not None:
+            debug["trump_durak_click_partial_suit_region"] = partial_debug_region
+            debug["trump_durak_click_partial_suit_mask"] = partial_debug_mask
+        if best_partial is not None:
+            empty["partial_suit_candidates"] = partial_debug_metrics
+
         if best_pair is None:
+            empty["partial_suit_candidates"] = partial_debug_metrics
             empty["paper_ratio"] = round(paper_ratio, 4)
             empty["status"] = "durak_click_trump_glyphs_not_paired"
             empty["component_candidates"] = [
