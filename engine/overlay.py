@@ -402,6 +402,7 @@ class OverlayApp:
             return
         self._last_error = ""
         self._draw_zones()
+        self._draw_recognition_windows()
         trump = (self.latest.diagnostics or {}).get("trump", {})
         if trump.get("detected") and trump.get("suit"):
             suit_name = self.language.suits.get(trump["suit"], trump["suit"]).upper()
@@ -455,6 +456,57 @@ class OverlayApp:
                 self.canvas.create_rectangle(
                     bbox[0] - 4, bbox[1] - 2, bbox[2] + 4, bbox[3] + 2,
                     fill="#14251b", outline="#27e36b", width=1,
+                )
+                self.canvas.tag_raise(text_id)
+
+    def _draw_recognition_windows(self) -> None:
+        """Show the exact small ROIs used for trump and turn-prompt recognition."""
+        diagnostics = self.latest.diagnostics or {}
+        trump = diagnostics.get("trump", {}) or {}
+        game_ui = diagnostics.get("game_ui", {}) or {}
+
+        windows = (
+            (
+                trump.get("search_region"),
+                "#ffd34e",
+                "ОКНО КОЗЫРЯ",
+                "НАЙДЕН" if trump.get("detected") else "ПОИСК",
+            ),
+            (
+                game_ui.get("prompt_region"),
+                "#45d9ff",
+                "ОКНО ХОДА",
+                game_ui.get("prompt_text") or "ОЖИДАНИЕ",
+            ),
+        )
+        for region, color, title, state in windows:
+            if not isinstance(region, (list, tuple)) or len(region) != 4:
+                continue
+            try:
+                x1, y1, x2, y2 = (int(value) for value in region)
+            except (TypeError, ValueError):
+                continue
+            if x2 <= x1 or y2 <= y1:
+                continue
+
+            self.canvas.create_rectangle(
+                x1, y1, x2, y2,
+                outline=color, width=3, dash=(5, 3),
+            )
+            label = f"{title}: {state}"
+            text_id = self.canvas.create_text(
+                x1 + 3, max(2, y1 - 5),
+                text=label,
+                anchor="sw",
+                fill=color,
+                font=("Segoe UI", 9, "bold"),
+            )
+            label_box = self.canvas.bbox(text_id)
+            if label_box:
+                self.canvas.create_rectangle(
+                    label_box[0] - 3, label_box[1] - 2,
+                    label_box[2] + 3, label_box[3] + 2,
+                    fill="#101820", outline=color, width=1,
                 )
                 self.canvas.tag_raise(text_id)
 
@@ -512,6 +564,18 @@ class OverlayApp:
                 logger.error("Не удалось записать диагностическое изображение: %s", path)
 
         save_image(session_directory / "screen.png", frame)
+
+        # Save the exact UI text crop used for turn-state classification.
+        game_ui = diagnostics.get("game_ui", {}) or {}
+        prompt_region = game_ui.get("prompt_region")
+        if isinstance(prompt_region, (list, tuple)) and len(prompt_region) == 4:
+            px1, py1, px2, py2 = map(int, prompt_region)
+            if px2 > px1 and py2 > py1:
+                save_image(
+                    session_directory / "game_ui_prompt_roi.png",
+                    frame[max(0, py1):min(frame.shape[0], py2),
+                          max(0, px1):min(frame.shape[1], px2)],
+                )
 
         # Draw every rectangle that passed geometric filters, not only recognized cards.
         annotated = frame.copy()
