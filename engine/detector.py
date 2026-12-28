@@ -15,10 +15,11 @@ from .config import VisionConfig
 from .game_ui import detect_game_ui_state
 
 
-# Tight box around the exposed face-up trump card beside Durak.click's black
-# deck. Coordinates are normalized to the whole captured frame and calibrated
-# against the user's 1919x1079 screenshot.
-DURAK_CLICK_TRUMP_ROI = (0.032, 0.067, 0.235, 0.305)
+# Enlarged box around the exposed face-up trump on the latest repository
+# screenshot (image.png). Format: x1, y1, x2, y2, normalized to the frame.
+# The old narrow left-edge crop remains a fallback for the earlier layout.
+DURAK_CLICK_TRUMP_ROI = (0.22, 0.51, 0.40, 0.66)
+LEGACY_DURAK_CLICK_TRUMP_ROI = (0.032, 0.235, 0.067, 0.305)
 
 
 @dataclass(frozen=True)
@@ -870,20 +871,45 @@ class ScreenCardDetector:
             empty["status"] = "frame_too_small"
             return empty, {}
 
-        rx1, rx2, ry1, ry2 = DURAK_CLICK_TRUMP_ROI
-        x1 = max(0, min(width - 1, int(round(width * rx1))))
-        x2 = max(x1 + 1, min(width, int(round(width * rx2))))
-        y1 = max(0, min(height - 1, int(round(height * ry1))))
-        y2 = max(y1 + 1, min(height, int(round(height * ry2))))
-        empty["search_region"] = [x1, y1, x2, y2]
-        crop = frame[y1:y2, x1:x2]
+        def extract_roi(normalized_roi):
+            nx1, ny1, nx2, ny2 = normalized_roi
+            ax1 = max(0, min(width - 1, int(round(width * nx1))))
+            ay1 = max(0, min(height - 1, int(round(height * ny1))))
+            ax2 = max(ax1 + 1, min(width, int(round(width * nx2))))
+            ay2 = max(ay1 + 1, min(height, int(round(height * ny2))))
+            return ax1, ay1, ax2, ay2, frame[ay1:ay2, ax1:ax2]
+
+        x1, y1, x2, y2, crop = extract_roi(DURAK_CLICK_TRUMP_ROI)
         if crop.size == 0:
             return empty, {}
-
         hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
         hue, saturation, value = cv2.split(hsv)
         paper = (value >= 150) & (saturation <= 155)
         paper_ratio = float(paper.mean())
+        used_roi = DURAK_CLICK_TRUMP_ROI
+
+        # Older screenshots place the deck at the far left. Try that small
+        # crop only when the enlarged, newly calibrated area contains no card
+        # face; this preserves support without widening every frame search.
+        if paper_ratio < 0.12:
+            legacy = extract_roi(LEGACY_DURAK_CLICK_TRUMP_ROI)
+            legacy_crop = legacy[4]
+            legacy_hsv = cv2.cvtColor(legacy_crop, cv2.COLOR_BGR2HSV)
+            legacy_paper = (
+                (legacy_hsv[:, :, 2] >= 150)
+                & (legacy_hsv[:, :, 1] <= 155)
+            )
+            legacy_ratio = float(legacy_paper.mean())
+            if legacy_ratio > paper_ratio:
+                x1, y1, x2, y2, crop = legacy
+                hsv = legacy_hsv
+                hue, saturation, value = cv2.split(hsv)
+                paper = legacy_paper
+                paper_ratio = legacy_ratio
+                used_roi = LEGACY_DURAK_CLICK_TRUMP_ROI
+
+        empty["search_region"] = [x1, y1, x2, y2]
+        empty["search_roi_normalized"] = list(used_roi)
         if paper_ratio < 0.12:
             empty["status"] = "durak_click_trump_face_missing"
             empty["paper_ratio"] = round(paper_ratio, 4)
