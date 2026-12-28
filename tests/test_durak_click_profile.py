@@ -99,7 +99,7 @@ class DurakClickProfileTests(unittest.TestCase):
     def test_durak_click_exposed_trump_is_read_from_dark_deck(self):
         detector = ScreenCardDetector(
             self.recognizer,
-            VisionConfig(trump_roi_legacy_fallback=True),
+            VisionConfig(trump_roi_legacy_fallback=False),
         )
         for name in (
             "new.png",
