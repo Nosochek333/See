@@ -23,7 +23,7 @@ jobs:
           set -euo pipefail
           test "$(tr -d '\r\n' < VERSION)" = "0.8.0"
           mkdir -p dist
-          git archive --format=zip --prefix=See_Durak_AI_v0.8.0/ HEAD \
+          git archive --format=zip --prefix=See_Durak_AI_v0.8.0/ 5bab5ed64f299d8074be32080854c41b4eb4ca21 \
             -o dist/See_Durak_AI_v0.8.0.zip
           test -s dist/See_Durak_AI_v0.8.0.zip
           unzip -t dist/See_Durak_AI_v0.8.0.zip
