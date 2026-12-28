@@ -911,7 +911,10 @@ class ScreenCardDetector:
             components: list[dict[str, Any]] = []
             for label_index in range(1, count):
                 bx, by, box_w, box_h, area = map(int, stats[label_index])
-                if area < int(45 * scale * scale) or box_w < int(7 * scale) or box_h < int(7 * scale):
+                # The exposed trump index is much smaller than a full card
+                # glyph; retain compact rank/suit marks while confidence and
+                # same-baseline pairing reject unrelated logo details.
+                if area < int(10 * scale * scale) or box_w < int(3 * scale) or box_h < int(3 * scale):
                     continue
                 if box_w > crop.shape[1] * 0.72 or box_h > crop.shape[0] * 0.82:
                     continue
