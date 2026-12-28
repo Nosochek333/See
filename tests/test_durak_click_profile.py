@@ -107,10 +107,25 @@ class DurakClickProfileTests(unittest.TestCase):
             "screenshot-2026-12-27-22-52-47.png",
         ):
             with self.subTest(screenshot=name):
-                diagnostics, _debug = detector._detect_trump_suit(self._read(name))
+                frame = self._read(name)
+                diagnostics, _debug = detector._detect_trump_suit(frame)
+                expected_region = [
+                    int(round(frame.shape[1] * 0.03)),
+                    int(round(frame.shape[0] * 0.16)),
+                    int(round(frame.shape[1] * 0.08)),
+                    int(round(frame.shape[0] * 0.28)),
+                ]
+                self.assertEqual(diagnostics["search_region"], expected_region, diagnostics)
+                self.assertEqual(
+                    diagnostics["search_roi_normalized"],
+                    [0.03, 0.16, 0.08, 0.28],
+                    diagnostics,
+                )
+                self.assertFalse(diagnostics["legacy_fallback_enabled"], diagnostics)
                 self.assertTrue(diagnostics["detected"], diagnostics)
                 self.assertEqual(diagnostics["rank"], "7", diagnostics)
                 self.assertEqual(diagnostics["suit"], "H", diagnostics)
+                self.assertEqual(diagnostics["rotation_degrees"], 90, diagnostics)
                 self.assertGreaterEqual(diagnostics["rank_confidence"], 0.68)
                 self.assertGreaterEqual(diagnostics["suit_confidence"], 0.40)
 
