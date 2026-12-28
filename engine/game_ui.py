@@ -6,6 +6,25 @@ import cv2
 import numpy as np
 
 
+# Normalized Durak.click crop around the compact action text ("Ваш ход!",
+# "Бейтесь!" and equivalent turn prompts). Calibrated from the supplied
+# 1919x1079 screen; scales with the captured frame size.
+PROMPT_ROI = (0.470, 0.580, 0.530, 0.640)
+# The blue "Беру" button is a separate control below the action prompt.
+TAKE_BUTTON_ROI = (0.420, 0.670, 0.580, 0.800)
+
+
+def _scaled_roi(frame: np.ndarray, normalized: tuple[float, float, float, float]) -> tuple[int, int, int, int]:
+    height, width = frame.shape[:2]
+    x1, y1, x2, y2 = normalized
+    return (
+        max(0, min(width - 1, int(round(width * x1)))),
+        max(0, min(height - 1, int(round(height * y1)))),
+        max(1, min(width, int(round(width * x2)))),
+        max(1, min(height, int(round(height * y2)))),
+    )
+
+
 def detect_game_ui_state(frame: np.ndarray) -> dict[str, Any]:
     """Recognize the two central turn prompts and the blue take button.
 
@@ -27,11 +46,10 @@ def detect_game_ui_state(frame: np.ndarray) -> dict[str, Any]:
         }
 
     height, width = frame.shape[:2]
-    # Ratios are measured from the supplied 1650x932 Durak.click captures,
-    # so the detector scales with the browser viewport and monitor resolution.
-    px1, px2 = int(width * 0.40), int(width * 0.60)
-    py1, py2 = int(height * 0.53), int(height * 0.66)
-    prompt_crop = frame[max(0, py1):min(height, py2), max(0, px1):min(width, px2)]
+    # Search only the small action label region calibrated from the current
+    # screenshot. This avoids classifying unrelated coloured UI elsewhere.
+    px1, py1, px2, py2 = _scaled_roi(frame, PROMPT_ROI)
+    prompt_crop = frame[py1:py2, px1:px2]
     if prompt_crop.size == 0:
         return {
             "profile": "durak_click",
@@ -70,9 +88,8 @@ def detect_game_ui_state(frame: np.ndarray) -> dict[str, Any]:
         prompt_text = "Бейтесь!"
         winning_pixels = red_pixels
 
-    bx1, bx2 = int(width * 0.42), int(width * 0.58)
-    by1, by2 = int(height * 0.67), int(height * 0.80)
-    button_crop = frame[max(0, by1):min(height, by2), max(0, bx1):min(width, bx2)]
+    bx1, by1, bx2, by2 = _scaled_roi(frame, TAKE_BUTTON_ROI)
+    button_crop = frame[by1:by2, bx1:bx2]
     blue_pixels = 0
     if button_crop.size:
         button_hsv = cv2.cvtColor(button_crop, cv2.COLOR_BGR2HSV)
@@ -95,5 +112,6 @@ def detect_game_ui_state(frame: np.ndarray) -> dict[str, Any]:
         "red_pixels": red_pixels,
         "blue_pixels": blue_pixels,
         "prompt_region": [px1, py1, px2, py2],
+        "prompt_roi_normalized": list(PROMPT_ROI),
         "take_button_region": [bx1, by1, bx2, by2],
     }
