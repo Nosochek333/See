@@ -3,7 +3,6 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 
 import cv2
-import base64
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
@@ -43,19 +42,6 @@ class VisionTests(unittest.TestCase):
                 frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
                 self.assertIsNotNone(frame, f"Could not load {filename}")
                 detections, diagnostics, _debug = detector.analyze(frame)
-                if filename == "screenshot-2026-12-27-22-52-33.png":
-                    table_boxes = [
-                        item["bbox"] for item in diagnostics.get("recognized", [])
-                        if item.get("bbox") and item["bbox"][1] < int(frame.shape[0] * 0.68)
-                    ]
-                    if table_boxes:
-                        x1, y1, x2, y2 = table_boxes[0]
-                        debug_crop = frame[max(0, y1 - 20):min(frame.shape[0], y2 + 20),
-                                           max(0, x1 - 20):min(frame.shape[1], x2 + 20)]
-                        debug_crop = cv2.resize(debug_crop, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
-                        ok, encoded = cv2.imencode(".png", debug_crop)
-                        if ok:
-                            print("TABLE_CARD_DEBUG_BASE64", base64.b64encode(encoded).decode("ascii"))
                 height = frame.shape[0]
                 hand = {
                     f"{item.rank}{item.suit}" for item in detections
