@@ -93,6 +93,13 @@ def main() -> int:
         config.pipeline_queue_size,
         config.recognition_workers,
     )
+    logger.info(
+        "Конфиг козыря: файл=%s; активное окно (x1,y1,x2,y2)=%s; "
+        "legacy_fallback=%s",
+        ROOT / "config.ini",
+        config.trump_roi,
+        config.trump_roi_legacy_fallback,
+    )
 
     print("\nПодготовка локальных шаблонов рангов и мастей...")
     try:
