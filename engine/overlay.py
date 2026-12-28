@@ -553,6 +553,7 @@ class OverlayApp:
         session_directory = base_directory / f"diagnostics_{stamp}"
         session_directory.mkdir(parents=True, exist_ok=True)
         frame = self.latest.frame
+        diagnostics = self.latest.diagnostics or {}
         saved: list[str] = []
 
         def save_image(path: Path, image) -> None:
@@ -579,7 +580,6 @@ class OverlayApp:
 
         # Draw every rectangle that passed geometric filters, not only recognized cards.
         annotated = frame.copy()
-        diagnostics = self.latest.diagnostics or {}
         candidates = diagnostics.get("candidates", [])
         for index, candidate in enumerate(candidates, start=1):
             quad = candidate.get("quad")
