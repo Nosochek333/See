@@ -1241,10 +1241,16 @@ class ScreenCardDetector:
                     continue
                 rank_best = max(rank_options, default=(0.0, "?", 0))
                 suit_best = max(suit_options, default=(0.0, "?", 0))
+                touches_roi_border = (
+                    bx <= 0 or by <= 0
+                    or bx + box_w >= crop.shape[1] - 1
+                    or by + box_h >= crop.shape[0] - 1
+                )
                 components.append({
                     "bbox": (bx + x1, by + y1, bx + x1 + box_w, by + y1 + box_h),
                     "local_bbox": (bx, by, bx + box_w, by + box_h),
                     "area": area,
+                    "touches_roi_border": touches_roi_border,
                     "rank": rank_best[1], "rank_confidence": rank_best[0],
                     "rank_angle": rank_best[2],
                     "suit": suit_best[1], "suit_confidence": suit_best[0],
@@ -1256,6 +1262,8 @@ class ScreenCardDetector:
                 all_debug_components.append(components[-1])
 
             for rank_component in components:
+                if rank_component["touches_roi_border"]:
+                    continue
                 if rank_component["rank_confidence"] < 0.68:
                     continue
                 if rank_component["rank"] not in {
@@ -1263,7 +1271,11 @@ class ScreenCardDetector:
                 }:
                     continue
                 for suit_component in components:
-                    if suit_component is rank_component or suit_component["suit_confidence"] < 0.40:
+                    if (
+                        suit_component is rank_component
+                        or suit_component["touches_roi_border"]
+                        or suit_component["suit_confidence"] < 0.40
+                    ):
                         continue
                     if rank_component["rank_angle"] != suit_component["suit_angle"]:
                         continue
@@ -1298,110 +1310,107 @@ class ScreenCardDetector:
                     if best_pair is None or score > best_pair[0]:
                         best_pair = (score, payload)
 
-        # Fallback for card corners that are covered by the deck: classify
-        # the complete rank first, rotate the suit neighbourhood by the rank's
-        # detected orientation, then use the visible partial suit silhouette.
+        # Fallback for card corners covered by the deck. Use each plausible
+        # rank/rotation hypothesis, then read the suit pip below the deskewed
+        # rank. A sideways card puts the suit to the left of the rank on screen;
+        # after a 90-degree deskew that same pip is below the rank.
         best_partial: tuple[float, dict[str, Any]] | None = None
         partial_debug_region = None
         partial_debug_mask = None
         partial_debug_metrics: list[dict[str, Any]] = []
+        allowed_rank_values = {"6", "7", "8", "9", "10", "J", "Q", "K", "A"}
         for rank_component in all_debug_components:
-            if rank_component["rank_confidence"] < 0.68:
-                continue
-            if rank_component["rank"] not in {
-                "6", "7", "8", "9", "10", "J", "Q", "K", "A"
-            }:
+            if rank_component.get("touches_roi_border", False):
                 continue
             family_name = rank_component["family"]
             source_mask = family_masks.get(family_name)
             if source_mask is None:
                 continue
 
-            angle = int(rank_component["rank_angle"])
-            oriented_mask = np.rot90(source_mask, angle // 90).copy()
-            rx1, ry1, rx2, ry2 = _rotate_bbox_ccw(
-                tuple(rank_component["local_bbox"]),
-                source_mask.shape,
-                angle,
-            )
-            rank_width = max(1, rx2 - rx1)
-            rank_height = max(1, ry2 - ry1)
-            rank_cy = (ry1 + ry2) * 0.5
+            # Do not keep only the highest HOG label: clipped/rotated 7s can
+            # score just below a visually similar 10, while suit geometry
+            # provides the second independent confirmation.
+            for rank_confidence, rank_value, angle_value in rank_component["rank_scores"]:
+                if rank_confidence < 0.60 or rank_value not in allowed_rank_values:
+                    continue
+                angle = int(angle_value)
+                oriented_mask = np.rot90(source_mask, angle // 90).copy()
+                rx1, ry1, rx2, ry2 = _rotate_bbox_ccw(
+                    tuple(rank_component["local_bbox"]),
+                    source_mask.shape,
+                    angle,
+                )
+                rank_width = max(1, rx2 - rx1)
+                rank_height = max(1, ry2 - ry1)
 
-            # In the sideways index, the suit mark sits beside (to the left
-            # of) the fully exposed rank. Include a little overlap allowance
-            # for cut/anti-aliased pixels without including the rank itself.
-            suit_reach = max(
-                int(round(rank_width * 3.4)),
-                int(round(rank_height * 1.65)),
-                int(round(18 * scale)),
-            )
-            suit_x1 = max(0, rx1 - suit_reach)
-            suit_x2 = max(suit_x1 + 1, rx1)
-            suit_half_height = max(
-                int(round(rank_height * 0.95)),
-                int(round(rank_width * 1.10)),
-                int(round(10 * scale)),
-            )
-            suit_y1 = max(0, int(round(rank_cy - suit_half_height)))
-            suit_y2 = min(
-                oriented_mask.shape[0],
-                int(round(rank_cy + suit_half_height)),
-            )
-            suit_region = oriented_mask[suit_y1:suit_y2, suit_x1:suit_x2]
-            suit, suit_confidence, shape_metrics = _classify_partial_trump_suit(
-                suit_region, family_name
-            )
-            partial_debug_metrics.append({
-                "rank": rank_component["rank"],
-                "rank_confidence": round(float(rank_component["rank_confidence"]), 4),
-                "rank_angle": angle,
-                "family": family_name,
-                "suit": suit,
-                "suit_confidence": round(float(suit_confidence), 4),
-                "suit_region": [suit_x1, suit_y1, suit_x2, suit_y2],
-                **shape_metrics,
-            })
-            if partial_debug_region is None or suit_confidence > 0:
-                partial_debug_region = suit_region.copy()
-                partial_debug_mask = (suit_region > 0).astype(np.uint8) * 255
-            if suit is None:
-                continue
+                # On an upright card index the suit is below the rank. The
+                # sideways Durak.click card therefore needs the direction
+                # transformed together with its glyph, not a fixed left crop.
+                horizontal_pad = max(
+                    int(round(rank_width * 1.65)),
+                    int(round(6 * scale)),
+                )
+                vertical_reach = max(
+                    int(round(rank_height * 2.8)),
+                    int(round(rank_width * 3.0)),
+                    int(round(20 * scale)),
+                )
+                suit_x1 = max(0, rx1 - horizontal_pad)
+                suit_x2 = min(
+                    oriented_mask.shape[1],
+                    max(suit_x1 + 1, rx2 + horizontal_pad),
+                )
+                suit_y1 = min(oriented_mask.shape[0], ry2 + 1)
+                suit_y2 = min(
+                    oriented_mask.shape[0],
+                    max(suit_y1 + 1, ry2 + vertical_reach),
+                )
+                suit_region = oriented_mask[suit_y1:suit_y2, suit_x1:suit_x2]
+                suit, suit_confidence, shape_metrics = _classify_partial_trump_suit(
+                    suit_region, family_name
+                )
+                partial_debug_metrics.append({
+                    "rank": rank_value,
+                    "rank_confidence": round(float(rank_confidence), 4),
+                    "rank_component_rank": rank_component["rank"],
+                    "rank_component_confidence": round(
+                        float(rank_component["rank_confidence"]), 4
+                    ),
+                    "rank_angle": angle,
+                    "family": family_name,
+                    "suit": suit,
+                    "suit_confidence": round(float(suit_confidence), 4),
+                    "suit_region": [suit_x1, suit_y1, suit_x2, suit_y2],
+                    "rank_component_bbox": list(rank_component["bbox"]),
+                    **shape_metrics,
+                })
+                if partial_debug_region is None or suit_confidence > 0:
+                    partial_debug_region = suit_region.copy()
+                    partial_debug_mask = (suit_region > 0).astype(np.uint8) * 255
+                if suit is None:
+                    continue
 
-            score = (
-                float(rank_component["rank_confidence"]) * 0.58
-                + float(suit_confidence) * 0.42
-            )
-            payload = {
-                "rank": rank_component["rank"],
-                "suit": suit,
-                "rank_confidence": float(rank_component["rank_confidence"]),
-                "suit_confidence": float(suit_confidence),
-                "confidence": min(
-                    float(rank_component["rank_confidence"]),
-                    float(suit_confidence),
-                ),
-                "rotation_degrees": angle,
-                "rank_symbol_bbox": list(rank_component["bbox"]),
-                "symbol_bbox": list(rank_component["bbox"]),
-                "ink_family": family_name,
-                "suit_method": "partial_shape",
-                "suit_shape_metrics": shape_metrics,
-            }
-            if best_partial is None or score > best_partial[0]:
-                best_partial = (score, payload)
-
-        # Keep a confident complete template match (the normal path for
-        # fully visible suit pips). The fragment-shape fallback is intended
-        # for cases where the suit template score is weak or no pair exists.
-        complete_pair_confidence = (
-            float(best_pair[1].get("confidence", 0.0))
-            if best_pair is not None else 0.0
-        )
-        if best_partial is not None and (
-            best_pair is None or complete_pair_confidence < 0.65
-        ):
-            best_pair = best_partial
+                score = (
+                    float(rank_confidence) * 0.58
+                    + float(suit_confidence) * 0.42
+                )
+                payload = {
+                    "rank": rank_value,
+                    "suit": suit,
+                    "rank_confidence": float(rank_confidence),
+                    "suit_confidence": float(suit_confidence),
+                    "confidence": min(
+                        float(rank_confidence), float(suit_confidence)
+                    ),
+                    "rotation_degrees": angle,
+                    "rank_symbol_bbox": list(rank_component["bbox"]),
+                    "symbol_bbox": list(rank_component["bbox"]),
+                    "ink_family": family_name,
+                    "suit_method": "partial_shape",
+                    "suit_shape_metrics": shape_metrics,
+                }
+                if best_partial is None or score > best_partial[0]:
+                    best_partial = (score, payload)
 
         if partial_debug_region is not None:
             debug["trump_durak_click_partial_suit_region"] = partial_debug_region
@@ -1430,6 +1439,7 @@ class ScreenCardDetector:
             {
                 "bbox": list(item["bbox"]),
                 "family": item["family"],
+                "touches_roi_border": bool(item["touches_roi_border"]),
                 "rank": item["rank"],
                 "rank_confidence": round(float(item["rank_confidence"]), 4),
                 "rank_angle": int(item["rank_angle"]),
