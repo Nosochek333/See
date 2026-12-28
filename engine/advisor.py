@@ -215,7 +215,7 @@ def extract_vision_observation(result, templates=None) -> VisionObservation:
         observation.opponent_count = count
         observation.opponent_count_confidence = confidence
     if observation.opponent_count is None:
-        observation.warnings.append("Число карт соперника не распознано — проверьте его в панели.")
+        observation.warnings.append("Число карт соперника не распознано автоматически.")
     if not observation.hand:
         observation.warnings.append("Карты руки пока не распознаны.")
     elif len(observation.hand) < 6:
@@ -280,12 +280,19 @@ class DurakAdvisorController:
         deck_count: int | None = None,
         variant: str = "transfer",
         attacker: str = "auto",
+        trump_rank: str | None = None,
+        opponent_count: int | None = None,
     ) -> GameState:
         hand = [item.card for item in self.observation.hand]
         table = [item.card for item in self.observation.table]
         trump_suit = self.observation.trump_suit
-        rank = self.observation.trump_rank
-        opponent_count = self.observation.opponent_count
+        # Live recognition always wins; optional arguments remain only for
+        # compatibility with engine-level tests and integrations.
+        rank = self.observation.trump_rank or _rank_to_engine(trump_rank)
+        opponent_count = (
+            self.observation.opponent_count
+            if self.observation.opponent_count is not None else opponent_count
+        )
         if not hand:
             raise ValueError("Не вижу вашу руку. Убедитесь, что веер находится в кадре.")
         if len(hand) != len(set(hand)):
