@@ -1470,6 +1470,163 @@ class ScreenCardDetector:
         }
         return fan_detections, fan_diag, debug_masks
 
+    def _detect_flat_hand_cards(
+        self, frame: np.ndarray
+    ) -> tuple[list[CardDetection], dict[str, Any], dict[str, np.ndarray]]:
+        """Detect the straight, non-overlapping hand row in Durak.click.
+
+        Unlike a fan, every card has an exposed pale rectangular face. A
+        connected-component pass over neutral bright pixels separates these
+        faces without letting the rank/suit glyphs of neighbouring cards get
+        paired together by the fan recognizer.
+        """
+        height, width = frame.shape[:2]
+        diag: dict[str, Any] = {
+            "enabled": False,
+            "layout_detected": False,
+            "search_region": None,
+            "components": 0,
+            "cards": [],
+        }
+        if height < 300 or width < 500:
+            diag["reason"] = "frame_too_small"
+            return [], diag, {}
+
+        # The hand is rendered along the bottom of the table, above the OS
+        # taskbar. Do not inspect the browser's tabs or cards on the table.
+        top = int(height * 0.74)
+        bottom = int(height * 0.965)
+        roi = frame[top:bottom, :]
+        if roi.size == 0:
+            diag["reason"] = "empty_hand_region"
+            return [], diag, {}
+
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        # Cards in the new dark Durak.click theme are light neutral grey.
+        # Rank/suit ink is excluded; the surrounding paper remains connected.
+        paper = (
+            (hsv[:, :, 2] >= 165)
+            & (hsv[:, :, 1] <= 105)
+        ).astype(np.uint8) * 255
+        paper = cv2.morphologyEx(
+            paper, cv2.MORPH_CLOSE,
+            cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)),
+            iterations=1,
+        )
+        count, _labels, stats, _centres = cv2.connectedComponentsWithStats(
+            paper, connectivity=8
+        )
+        candidates: list[tuple[int, int, int, int, int]] = []
+        for component_id in range(1, count):
+            x, y, box_w, box_h, area = map(int, stats[component_id])
+            if area < 900 or box_w < 28 or box_h < 48:
+                continue
+            if box_w > int(width * 0.12) or box_h > int(height * 0.20):
+                continue
+            ratio = box_w / max(1.0, float(box_h))
+            if not (0.48 <= ratio <= 0.92):
+                continue
+            fill_ratio = area / max(1.0, float(box_w * box_h))
+            if fill_ratio < 0.38:
+                continue
+            # Ignore UI elements that happen to sit in the bottom strip.
+            if y + box_h > roi.shape[0] * 0.99:
+                continue
+            candidates.append((x, y, box_w, box_h, area))
+
+        diag.update({
+            "enabled": True,
+            "search_region": [0, top, width, bottom],
+            "components": len(candidates),
+            "paper_pixels": int(np.count_nonzero(paper)),
+        })
+        debug = {"flat_hand_paper": paper}
+        component_view = frame.copy()
+        for x, y, box_w, box_h, _area in candidates:
+            cv2.rectangle(
+                component_view,
+                (x, y + top), (x + box_w, y + top + box_h),
+                (255, 180, 0), 1, cv2.LINE_AA,
+            )
+        debug["flat_hand_components"] = component_view
+
+        # A cluster of at least three similarly sized cards is a strong
+        # signature of the new straight-row layout. On other game layouts we
+        # leave the original full-card and fan paths untouched.
+        candidates.sort(key=lambda item: item[0])
+        if len(candidates) < 3:
+            diag["reason"] = "not_enough_card_faces"
+            return [], diag, debug
+
+        widths = [item[2] for item in candidates]
+        heights = [item[3] for item in candidates]
+        median_w = float(np.median(widths))
+        median_h = float(np.median(heights))
+        consistent = [
+            item for item in candidates
+            if abs(item[2] - median_w) <= max(8.0, median_w * 0.28)
+            and abs(item[3] - median_h) <= max(10.0, median_h * 0.25)
+        ]
+        if len(consistent) < 3:
+            diag["reason"] = "card_faces_not_consistent"
+            return [], diag, debug
+
+        detections: list[CardDetection] = []
+        for index, (x, y, box_w, box_h, area) in enumerate(consistent):
+            pad_x = max(1, int(round(box_w * 0.025)))
+            pad_y = max(1, int(round(box_h * 0.018)))
+            x1 = max(0, x - pad_x)
+            y1 = max(0, y + top - pad_y)
+            x2 = min(width, x + box_w + pad_x)
+            y2 = min(height, y + top + box_h + pad_y)
+            quad = np.asarray([
+                [x1, y1], [x2 - 1, y1],
+                [x2 - 1, y2 - 1], [x1, y2 - 1],
+            ], dtype=np.float32)
+            crop = warp_card(frame, quad)
+            if crop is None:
+                diag["cards"].append({
+                    "index": index, "bbox": [x1, y1, x2, y2],
+                    "status": "warp_failed",
+                })
+                continue
+            recognized = self.recognizer.recognize(crop)
+            confidence = float(recognized.confidence)
+            item = {
+                "index": index,
+                "bbox": [x1, y1, x2, y2],
+                "rank": recognized.rank,
+                "suit": recognized.suit,
+                "rank_confidence": round(float(recognized.rank_confidence), 4),
+                "suit_confidence": round(float(recognized.suit_confidence), 4),
+                "confidence": round(confidence, 4),
+                "orientation": int(recognized.orientation),
+                "paper_area": int(area),
+                "status": (
+                    "recognized"
+                    if recognized.rank != "?" and recognized.suit != "?"
+                    and confidence >= self.config.min_confidence
+                    else "low_confidence"
+                ),
+            }
+            diag["cards"].append(item)
+            if item["status"] != "recognized":
+                continue
+
+            detections.append(CardDetection(
+                rank=recognized.rank,
+                suit=recognized.suit,
+                confidence=confidence,
+                rank_confidence=float(recognized.rank_confidence),
+                suit_confidence=float(recognized.suit_confidence),
+                quad=tuple((int(px), int(py)) for px, py in quad),
+                bbox=(x1, y1, x2, y2),
+                anchor=None,
+            ))
+        diag["layout_detected"] = len(consistent) >= 3
+        diag["recognized"] = len(detections)
+        return detections, diag, debug
+
     def _extract_mask_candidates(
         self,
         mask_name: str,
@@ -1806,6 +1963,21 @@ class ScreenCardDetector:
                 results.append(detection)
             diagnostics["recognized"].append(report)
         full_cards_finished = time.perf_counter()
+
+        flat_hand, flat_hand_diagnostics, flat_hand_debug = (
+            self._detect_flat_hand_cards(frame)
+        )
+        diagnostics["flat_hand"] = flat_hand_diagnostics
+        debug_masks.update(flat_hand_debug)
+        if flat_hand_diagnostics.get("layout_detected"):
+            # Prefer the dedicated row path for the bottom hand. The generic
+            # contour path can merge neighbouring card faces into one box.
+            hand_top = int(frame.shape[0] * 0.68)
+            results = [
+                item for item in results
+                if item.bbox[1] < hand_top
+            ]
+            results.extend(flat_hand)
 
         trump_diagnostics, trump_debug = self._detect_trump_suit(frame)
         diagnostics["trump"] = trump_diagnostics
