@@ -21,6 +21,7 @@ jobs:
           set -euo pipefail
           VERSION="$(tr -d '\r\n' < VERSION)"
           ARCHIVE="See_Durak_AI_v${VERSION}.zip"
+          mkdir -p dist
           zip -r "dist/${ARCHIVE}" . \
             -x ".git/*" \
                "*/__pycache__/*" \
