@@ -1290,8 +1290,15 @@ class ScreenCardDetector:
             if best_partial is None or score > best_partial[0]:
                 best_partial = (score, payload)
 
+        # Keep a confident complete template match (the normal path for
+        # fully visible suit pips). The fragment-shape fallback is intended
+        # for cases where the suit template score is weak or no pair exists.
+        complete_pair_confidence = (
+            float(best_pair[1].get("confidence", 0.0))
+            if best_pair is not None else 0.0
+        )
         if best_partial is not None and (
-            best_pair is None or best_partial[0] > best_pair[0]
+            best_pair is None or complete_pair_confidence < 0.65
         ):
             best_pair = best_partial
 
