@@ -1,4 +1,4 @@
-# Card Screen Vision + Durak AI v0.8.7
+# Card Screen Vision + Durak AI v0.8.8
 
 Два режима одной программы для локальной игры в «Дурака» без ставок:
 
@@ -135,3 +135,11 @@ start.bat         запуск в Windows
 ## v0.8.7 — partial trump recognition and dark-deck ROI
 
 The configured Durak.click ROI is authoritative. When template pairing cannot identify the rank and suit together, the detector now uses the partial-shape classifier; this fallback is no longer calculated and then discarded. The red heart contour accepts the close two-lobe shape visible on the half-covered sideways card. The face-presence threshold is reduced so a narrow exposed paper area can still be analysed. The unrelated legacy blue-deck detector is not used as a fallback for the dark Durak.click deck.
+
+
+## v0.8.8 — exposed trump face segmentation
+
+- The Durak.click trump detector now builds an interior mask from the largest visible light card-face region instead of dilating the white-paper mask into nearby dark deck artwork. This keeps a partially exposed suit pip separate from the deck border.
+- Partial triangular pips are accepted at a smaller local-area threshold when their contour, solidity, aspect ratio and fill ratio are distinctive. Ambiguous fragments remain unclassified.
+- A strong partial-shape result now takes precedence over a weaker template pair, preventing a clipped spade from being mislabeled as a club.
+- Added a regression fixture taken from the user's 0.8.7 diagnostic ROI. It verifies the exposed **K♠** at 90° without changing the configured ROI.

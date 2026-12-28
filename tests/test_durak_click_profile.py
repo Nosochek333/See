@@ -151,6 +151,30 @@ class DurakClickProfileTests(unittest.TestCase):
                 self.assertEqual(diagnostics["suit"], "H", diagnostics)
                 self.assertEqual(diagnostics["rotation_degrees"], 90, diagnostics)
 
+    def test_live_087_trump_roi_recognizes_king_of_spades(self):
+        """Regression fixture from the user's real 0.8.7 diagnostics crop."""
+        roi_path = FIXTURES / "trump_roi_live_8_7.png"
+        self.assertTrue(roi_path.is_file(), f"Missing live trump ROI fixture: {roi_path}")
+        roi = cv2.imread(str(roi_path), cv2.IMREAD_COLOR)
+        self.assertIsNotNone(roi, f"Could not load live trump ROI fixture: {roi_path}")
+        self.assertEqual(roi.shape[:2], (181, 96))
+
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        frame[242:423, 58:154] = roi
+        config = load_config(Path(__file__).resolve().parents[1] / "config.ini")
+        detector = ScreenCardDetector(self.recognizer, config)
+        diagnostics, debug = detector._detect_trump_suit(frame)
+
+        self.assertTrue(diagnostics["detected"], diagnostics)
+        self.assertEqual(diagnostics["rank"], "K", diagnostics)
+        self.assertEqual(diagnostics["suit"], "S", diagnostics)
+        self.assertEqual(diagnostics["rotation_degrees"], 90, diagnostics)
+        self.assertEqual(diagnostics["recognition_method"], "partial_shape", diagnostics)
+        self.assertEqual(
+            diagnostics["face_mask"]["method"], "paper_convex_hull", diagnostics
+        )
+        self.assertIn("trump_durak_click_face", debug)
+
     def test_partial_shape_fallback_is_used_when_template_pairing_fails(self):
         from unittest.mock import patch
 

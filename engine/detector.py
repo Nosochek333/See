@@ -79,6 +79,71 @@ def _projection_peaks(mask: np.ndarray) -> tuple[int, list[int], np.ndarray]:
     return len(peaks), peaks, projection
 
 
+def _build_trump_face_mask(paper_mask: np.ndarray) -> tuple[np.ndarray, dict[str, Any]]:
+    """Build the interior of the exposed card face, excluding the deck/background.
+
+    A simple dilation around white paper also admits nearby black pixels from
+    the deck back. On Durak.click that makes the large suit pip touch the deck
+    artwork and turns it into an oversized component which is later discarded.
+    The convex hull of the largest paper region estimates the visible card face;
+    a one-pixel inset keeps the printed glyphs while dropping its antialiased edge.
+    """
+    binary = (paper_mask > 0).astype(np.uint8)
+    empty = np.zeros_like(binary)
+    if binary.size == 0:
+        return empty, {"reason": "empty_paper_mask"}
+
+    closed = cv2.morphologyEx(
+        binary,
+        cv2.MORPH_CLOSE,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5)),
+        iterations=1,
+    )
+    count, labels, stats, _centres = cv2.connectedComponentsWithStats(closed, 8)
+    if count <= 1:
+        return empty, {"reason": "paper_component_missing"}
+
+    component_id = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    x, y, width, height, area = map(int, stats[component_id])
+    component = (labels == component_id).astype(np.uint8)
+    if area < max(30, int(binary.size * 0.02)):
+        return empty, {
+            "reason": "paper_component_too_small",
+            "paper_area": area,
+        }
+
+    contours, _hierarchy = cv2.findContours(
+        component, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+    )
+    if not contours:
+        return empty, {"reason": "paper_contour_missing", "paper_area": area}
+
+    contour = max(contours, key=cv2.contourArea)
+    hull = cv2.convexHull(contour)
+    face = np.zeros_like(binary)
+    cv2.fillConvexPoly(face, hull, 1)
+    hull_area = int(np.count_nonzero(face))
+    if hull_area < area or hull_area > int(binary.size * 0.70):
+        face = component.copy()
+        hull_area = int(np.count_nonzero(face))
+        method = "largest_paper_component"
+    else:
+        method = "paper_convex_hull"
+
+    face = cv2.erode(
+        face,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)),
+        iterations=1,
+    )
+    return face, {
+        "method": method,
+        "paper_area": area,
+        "face_area": int(np.count_nonzero(face)),
+        "face_bbox": [x, y, x + width, y + height],
+        "hull_to_paper_ratio": round(hull_area / max(1.0, float(area)), 4),
+    }
+
+
 def _classify_partial_trump_suit(
     suit_mask: np.ndarray, family: str
 ) -> tuple[str | None, float, dict[str, Any]]:
@@ -226,10 +291,11 @@ def _classify_partial_trump_suit(
         and solidity >= 0.82
         and 0.30 <= fill_ratio <= 0.78
         and 0.45 <= aspect <= 1.80
-        and visible_area >= max(40, int(binary.size * 0.12))
+        # The exposed trump may show only a portion of the large suit pip.
+        # Require a substantial, compact silhouette, but measure it against
+        # the local suit window rather than demanding 12% of the whole window.
+        and visible_area >= max(40, int(binary.size * 0.04))
         and not touches_crop_border
-        # A genuine fully exposed triangle is one continuous pip of meaningful
-        # size. Tiny pixel fragments can be a heart lobe and must not become D/S.
         and len(closed_components) == 1
     )
 
@@ -1186,19 +1252,18 @@ class ScreenCardDetector:
             & (saturation >= 65) & (value >= 45)
         )
         black_ink = (value <= 145) & (saturation <= 155)
-        paper_near = cv2.dilate(
-            paper.astype(np.uint8),
-            cv2.getStructuringElement(cv2.MORPH_RECT, (13, 13)),
-        ) > 0
+        face_mask, face_metrics = _build_trump_face_mask(paper)
+        face_inside = face_mask > 0
 
         best_pair: tuple[float, dict[str, Any]] | None = None
         debug: dict[str, np.ndarray] = {
             "trump_durak_click_roi": crop.copy(),
             "trump_durak_click_paper": paper.astype(np.uint8) * 255,
+            "trump_durak_click_face": face_mask.astype(np.uint8) * 255,
         }
         families = (
-            ("red", red_ink & paper_near, {"H", "D"}),
-            ("black", black_ink & paper_near, {"S", "C"}),
+            ("red", red_ink & face_inside, {"H", "D"}),
+            ("black", black_ink & face_inside, {"S", "C"}),
         )
         scale = max(0.5, min(width / 1919.0, height / 1079.0))
 
@@ -1433,12 +1498,19 @@ class ScreenCardDetector:
         if best_partial is not None:
             empty["partial_suit_candidates"] = partial_debug_metrics
 
-        if best_pair is None and best_partial is not None:
+        # A weak template pair can be geometrically plausible but still
+        # confuse a clipped spade with a club. Prefer the stronger silhouette
+        # result when it has a higher combined score; do not let the mere
+        # existence of any HOG pair suppress a clear partial-shape result.
+        if best_partial is not None and (
+            best_pair is None or best_partial[0] > best_pair[0]
+        ):
             best_pair = best_partial
 
         if best_pair is None:
             empty["partial_suit_candidates"] = partial_debug_metrics
             empty["paper_ratio"] = round(paper_ratio, 4)
+            empty["face_mask"] = face_metrics
             empty["status"] = "durak_click_trump_glyphs_not_paired"
             empty["component_candidates"] = [
                 {
@@ -1482,6 +1554,7 @@ class ScreenCardDetector:
             "profile": "durak_click",
             "deck_back_bbox": [0, int(y1), int(width * 0.040), int(y2)],
             "paper_ratio": round(paper_ratio, 4),
+            "face_mask": face_metrics,
         })
         return result, debug
 
