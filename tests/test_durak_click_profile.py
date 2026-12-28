@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import cv2
 import numpy as np
 
 from engine.card_recognizer import CardRecognizer
-from engine.config import VisionConfig
+from engine.config import VisionConfig, load_config
 from engine.detector import ScreenCardDetector
 from engine.game_ui import detect_game_ui_state
 from engine.template_bank import GlyphTemplateBank
@@ -141,6 +142,36 @@ class DurakClickProfileTests(unittest.TestCase):
             debug["trump_durak_click_roi"].shape[:2],
             (expected[3] - expected[1], expected[2] - expected[0]),
         )
+
+    def test_trump_roi_is_loaded_from_config_and_used_by_detector(self):
+        with TemporaryDirectory() as temporary:
+            config_path = Path(temporary) / "config.ini"
+            config_path.write_text(
+                "[trump_detection]\n"
+                "roi_x1 = 0.10\n"
+                "roi_y1 = 0.20\n"
+                "roi_x2 = 0.70\n"
+                "roi_y2 = 0.80\n"
+                "legacy_fallback = false\n",
+                encoding="utf-8",
+            )
+            config = load_config(config_path)
+
+        self.assertEqual(config.trump_roi, (0.10, 0.20, 0.70, 0.80))
+        self.assertFalse(config.trump_roi_legacy_fallback)
+
+        frame = np.zeros((780, 585, 3), dtype=np.uint8)
+        detector = ScreenCardDetector(self.recognizer, config)
+        diagnostics, _debug = detector._detect_durak_click_exposed_trump(frame)
+        self.assertEqual(
+            diagnostics["search_region"],
+            [59, 156, 410, 624],
+        )
+        self.assertEqual(
+            diagnostics["search_roi_normalized"],
+            [0.10, 0.20, 0.70, 0.80],
+        )
+        self.assertFalse(diagnostics["legacy_fallback_enabled"])
 
     def test_opponent_hand_size_ocr_is_disabled(self):
         from engine.advisor import extract_vision_observation
