@@ -168,10 +168,11 @@ def _classify_partial_trump_suit(
             suit, confidence, rule = "C", 0.76, "three_club_petals"
         elif (
             visible_components <= 2
-            and 3 <= polygon_vertices <= 5
-            and solidity >= 0.72
+            and 3 <= polygon_vertices <= 8
+            and solidity >= 0.60
         ):
-            suit, confidence, rule = "S", 0.76, "complete_black_triangle"
+            # A spade can retain a short stem attached to the triangular head.
+            suit, confidence, rule = "S", 0.76, "black_spade_triangle"
         else:
             suit, confidence, rule = None, 0.0, "black_fragment_not_distinctive"
 
