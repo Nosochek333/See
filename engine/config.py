@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-DEFAULT_TRUMP_ROI = (0.22, 0.51, 0.40, 0.66)
+DEFAULT_TRUMP_ROI = (0.03, 0.16, 0.08, 0.28)
 
 
 @dataclass(frozen=True)
@@ -39,6 +39,23 @@ class VisionConfig:
 
 DEFAULT_HAND_ZONE = (0.08, 0.68, 0.92, 0.95)
 DEFAULT_TABLE_ZONE = (0.08, 0.28, 0.92, 0.68)
+
+
+def _normalize_trump_roi(value, default=DEFAULT_TRUMP_ROI):
+    """Normalize user-entered corners; accept reversed vertical coordinates."""
+    try:
+        if len(value) != 4:
+            return default
+        x1, y1, x2, y2 = (float(item) for item in value)
+        if not all(0.0 <= item <= 1.0 for item in (x1, y1, x2, y2)):
+            return default
+        left, right = sorted((x1, x2))
+        top, bottom = sorted((y1, y2))
+        if right - left < 0.005 or bottom - top < 0.005:
+            return default
+        return (left, top, right, bottom)
+    except (TypeError, ValueError):
+        return default
 
 
 def _normalize_zone(value, default):
@@ -99,11 +116,12 @@ def load_config(path: Path) -> VisionConfig:
         value = str(section.get(key, str(default))).strip().lower()
         return value in {"1", "true", "yes", "on"}
 
-    trump_roi = _normalize_zone((
-        get_float(trump_detection, "roi_x1", DEFAULT_TRUMP_ROI[0], 0.0, 0.95),
-        get_float(trump_detection, "roi_y1", DEFAULT_TRUMP_ROI[1], 0.0, 0.95),
-        get_float(trump_detection, "roi_x2", DEFAULT_TRUMP_ROI[2], 0.05, 1.0),
-        get_float(trump_detection, "roi_y2", DEFAULT_TRUMP_ROI[3], 0.05, 1.0),
+    # Keep raw config corner order flexible: the user may write y1 > y2.
+    trump_roi = _normalize_trump_roi((
+        get_float(trump_detection, "roi_x1", DEFAULT_TRUMP_ROI[0], 0.0, 1.0),
+        get_float(trump_detection, "roi_y1", 0.28, 0.0, 1.0),
+        get_float(trump_detection, "roi_x2", DEFAULT_TRUMP_ROI[2], 0.0, 1.0),
+        get_float(trump_detection, "roi_y2", 0.16, 0.0, 1.0),
     ), DEFAULT_TRUMP_ROI)
 
     zones_path = path.with_name("zones.json")
