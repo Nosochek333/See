@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-DEFAULT_TRUMP_ROI = (0.03, 0.16, 0.08, 0.28)
+DEFAULT_TRUMP_ROI = (0.03, 0.224, 0.08, 0.392)
 
 
 @dataclass(frozen=True)
@@ -119,9 +119,9 @@ def load_config(path: Path) -> VisionConfig:
     # Keep raw config corner order flexible: the user may write y1 > y2.
     trump_roi = _normalize_trump_roi((
         get_float(trump_detection, "roi_x1", DEFAULT_TRUMP_ROI[0], 0.0, 1.0),
-        get_float(trump_detection, "roi_y1", 0.28, 0.0, 1.0),
+        get_float(trump_detection, "roi_y1", 0.392, 0.0, 1.0),
         get_float(trump_detection, "roi_x2", DEFAULT_TRUMP_ROI[2], 0.0, 1.0),
-        get_float(trump_detection, "roi_y2", 0.16, 0.0, 1.0),
+        get_float(trump_detection, "roi_y2", 0.224, 0.0, 1.0),
     ), DEFAULT_TRUMP_ROI)
 
     zones_path = path.with_name("zones.json")
