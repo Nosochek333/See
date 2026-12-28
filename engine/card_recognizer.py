@@ -176,6 +176,37 @@ class CardRecognizer:
                 suit_confidence=legacy_suit_conf,
                 orientation=orientation,
             ))
+            # Layout 3: Durak.click uses oversized, centred card marks in
+            # addition to the small corner index. The old corner-only path can
+            # be ambiguous on low-resolution cards (for example 7 vs Q), while
+            # the large central rank and pip retain enough shape information.
+            centre_rank_zone = oriented[38:145, 28:172]
+            centre_rank_crop = self._isolated_components_crop(
+                centre_rank_zone, border=6
+            )
+            centre_rank, centre_rank_confidence = self.templates.classify_rank(
+                centre_rank_crop
+            )
+
+            centre_suit_zone = oriented[137:275, 34:166]
+            centre_suit_crop = self._isolated_components_crop(
+                centre_suit_zone, border=6
+            )
+            centre_suit, centre_suit_confidence, _centre_red = (
+                self._classify_suit_crop(centre_suit_crop)
+            )
+            centre_confidence = float(np.sqrt(max(
+                0.0, centre_rank_confidence * centre_suit_confidence
+            )))
+            candidates.append(CardRecognition(
+                rank=centre_rank,
+                suit=centre_suit,
+                confidence=centre_confidence,
+                rank_confidence=centre_rank_confidence,
+                suit_confidence=centre_suit_confidence,
+                orientation=orientation,
+            ))
+
 
         candidates.sort(key=lambda result: result.confidence, reverse=True)
         return candidates[0] if candidates else CardRecognition("?", "?", 0.0, 0.0, 0.0, 0)
