@@ -13,6 +13,7 @@ from engine.config import VisionConfig, load_config
 from engine.detector import (
     ScreenCardDetector,
     _classify_partial_trump_suit,
+    _rotate_bbox_ccw,
 )
 from engine.game_ui import detect_game_ui_state
 from engine.template_bank import GlyphTemplateBank
@@ -196,7 +197,7 @@ class DurakClickProfileTests(unittest.TestCase):
             config = load_config(config_path)
         self.assertEqual(config.trump_roi, (0.03, 0.16, 0.08, 0.28))
 
-    def test_partial_suit_shapes_use_visible_petals_and_ink_colour(self):
+    def test_partial_suit_shapes_match_the_visible_card_patterns(self):
         heart = np.zeros((80, 80), dtype=np.uint8)
         cv2.circle(heart, (24, 23), 20, 255, -1)
         cv2.circle(heart, (56, 23), 20, 255, -1)
@@ -204,26 +205,50 @@ class DurakClickProfileTests(unittest.TestCase):
             heart, np.asarray([[5, 30], [75, 30], [40, 78]], dtype=np.int32), 255
         )
 
+        # One complete upper petal and only the inward halves of both side petals.
         clubs = np.zeros((80, 80), dtype=np.uint8)
-        for centre in ((40, 17), (20, 38), (60, 38)):
-            cv2.circle(clubs, centre, 18, 255, -1)
-        cv2.rectangle(clubs, (34, 45), (46, 76), 255, -1)
+        cv2.circle(clubs, (40, 19), 16, 255, -1)
+        cv2.circle(clubs, (21, 39), 16, 255, -1)
+        cv2.circle(clubs, (59, 39), 16, 255, -1)
+        clubs[:, :16] = 0
+        clubs[:, 64:] = 0
+        cv2.rectangle(clubs, (36, 42), (44, 75), 255, -1)
 
-        diamond = np.zeros((80, 80), dtype=np.uint8)
+        # The visible pip is a complete triangle; its colour selects the suit.
+        triangle = np.zeros((80, 80), dtype=np.uint8)
         cv2.fillConvexPoly(
-            diamond, np.asarray([[40, 5], [75, 40], [40, 75], [5, 40]], dtype=np.int32), 255
+            triangle, np.asarray([[40, 5], [74, 71], [6, 71]], dtype=np.int32), 255
         )
-
-        spade = np.zeros((80, 80), dtype=np.uint8)
-        cv2.fillConvexPoly(
-            spade, np.asarray([[40, 5], [74, 48], [6, 48]], dtype=np.int32), 255
-        )
-        cv2.rectangle(spade, (34, 46), (46, 77), 255, -1)
 
         self.assertEqual(_classify_partial_trump_suit(heart, "red")[0], "H")
         self.assertEqual(_classify_partial_trump_suit(clubs, "black")[0], "C")
-        self.assertEqual(_classify_partial_trump_suit(diamond, "red")[0], "D")
-        self.assertEqual(_classify_partial_trump_suit(spade, "black")[0], "S")
+        self.assertEqual(_classify_partial_trump_suit(triangle, "red")[0], "D")
+        self.assertEqual(_classify_partial_trump_suit(triangle, "black")[0], "S")
+
+        # A cropped triangle is not accepted as a fully visible spade/diamond pip.
+        clipped_triangle = triangle[:40, :]
+        self.assertIsNone(_classify_partial_trump_suit(clipped_triangle, "red")[0])
+        self.assertIsNone(_classify_partial_trump_suit(clipped_triangle, "black")[0])
+
+    def test_rank_bbox_rotation_supports_right_angle_card_orientations(self):
+        bbox = (2, 3, 7, 9)
+        self.assertEqual(_rotate_bbox_ccw(bbox, (20, 30), 90), (3, 23, 9, 28))
+        self.assertEqual(_rotate_bbox_ccw(bbox, (20, 30), 180), (23, 11, 28, 17))
+        self.assertEqual(_rotate_bbox_ccw(bbox, (20, 30), 270), (11, 2, 17, 7))
+
+    def test_configured_trump_roi_wins_over_a_legacy_blue_deck_false_positive(self):
+        frame = np.full((780, 585, 3), (100, 100, 100), dtype=np.uint8)
+        # Pale card surface lies inside the configured ROI (0.03, 0.16)-(0.08, 0.28).
+        cv2.rectangle(frame, (20, 140), (44, 205), (210, 210, 210), -1)
+        # An unrelated blue object would satisfy the old generic deck search.
+        cv2.rectangle(frame, (0, 400), (30, 520), (255, 0, 0), -1)
+
+        detector = ScreenCardDetector(self.recognizer, VisionConfig())
+        diagnostics, _debug = detector._detect_trump_suit(frame)
+
+        self.assertFalse(diagnostics["detected"], diagnostics)
+        self.assertEqual(diagnostics["status"], "durak_click_trump_glyphs_not_paired")
+        self.assertEqual(diagnostics["search_roi_normalized"], [0.03, 0.16, 0.08, 0.28])
 
     def test_opponent_hand_size_ocr_is_disabled(self):
         from engine.advisor import extract_vision_observation
