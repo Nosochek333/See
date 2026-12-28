@@ -99,7 +99,10 @@ class DurakClickProfileTests(unittest.TestCase):
     def test_durak_click_exposed_trump_is_read_from_dark_deck(self):
         detector = ScreenCardDetector(
             self.recognizer,
-            VisionConfig(trump_roi_legacy_fallback=False),
+            VisionConfig(
+                trump_roi=(0.03, 0.16, 0.08, 0.28),
+                trump_roi_legacy_fallback=False,
+            ),
         )
         for name in (
             "new.png",
@@ -111,9 +114,9 @@ class DurakClickProfileTests(unittest.TestCase):
                 diagnostics, _debug = detector._detect_trump_suit(frame)
                 expected_region = [
                     int(round(frame.shape[1] * 0.03)),
-                    int(round(frame.shape[0] * 0.16)),
+                    int(round(frame.shape[0] * 0.224)),
                     int(round(frame.shape[1] * 0.08)),
-                    int(round(frame.shape[0] * 0.28)),
+                    int(round(frame.shape[0] * 0.392)),
                 ]
                 self.assertEqual(diagnostics["search_region"], expected_region, diagnostics)
                 self.assertEqual(
@@ -138,9 +141,9 @@ class DurakClickProfileTests(unittest.TestCase):
         self.assertIsNotNone(trump["search_region"], trump)
         tx1, ty1, tx2, ty2 = trump["search_region"]
         self.assertEqual(tx1, int(round(frame.shape[1] * 0.03)))
-        self.assertEqual(ty1, int(round(frame.shape[0] * 0.16)))
+        self.assertEqual(ty1, int(round(frame.shape[0] * 0.224)))
         self.assertEqual(tx2, int(round(frame.shape[1] * 0.08)))
-        self.assertEqual(ty2, int(round(frame.shape[0] * 0.28)))
+        self.assertEqual(ty2, int(round(frame.shape[0] * 0.392)))
 
         px1, py1, px2, py2 = ui["prompt_region"]
         self.assertLessEqual(px2 - px1, int(frame.shape[1] * 0.07))
@@ -151,15 +154,15 @@ class DurakClickProfileTests(unittest.TestCase):
     def test_latest_trump_roi_is_shifted_down_and_enlarged(self):
         frame = np.zeros((780, 585, 3), dtype=np.uint8)
         # Simulate the exposed light card face inside the user-calibrated ROI.
-        cv2.rectangle(frame, (22, 140), (44, 205), (210, 210, 210), -1)
+        cv2.rectangle(frame, (22, 200), (44, 270), (210, 210, 210), -1)
         detector = ScreenCardDetector(self.recognizer, VisionConfig())
         diagnostics, debug = detector._detect_durak_click_exposed_trump(frame)
 
         expected = [
             int(round(585 * 0.03)),
-            int(round(780 * 0.16)),
+            int(round(780 * 0.224)),
             int(round(585 * 0.08)),
-            int(round(780 * 0.28)),
+            int(round(780 * 0.392)),
         ]
         self.assertEqual(diagnostics["search_region"], expected, diagnostics)
         self.assertEqual(
@@ -253,8 +256,8 @@ class DurakClickProfileTests(unittest.TestCase):
 
     def test_configured_trump_roi_wins_over_a_legacy_blue_deck_false_positive(self):
         frame = np.full((780, 585, 3), (100, 100, 100), dtype=np.uint8)
-        # Pale card surface lies inside the configured ROI (0.03, 0.16)-(0.08, 0.28).
-        cv2.rectangle(frame, (20, 140), (44, 205), (210, 210, 210), -1)
+        # Pale card surface lies inside the lowered configured ROI (0.03, 0.224)-(0.08, 0.392).
+        cv2.rectangle(frame, (20, 200), (44, 270), (210, 210, 210), -1)
         # An unrelated blue object would satisfy the old generic deck search.
         cv2.rectangle(frame, (0, 400), (30, 520), (255, 0, 0), -1)
 
@@ -263,7 +266,7 @@ class DurakClickProfileTests(unittest.TestCase):
 
         self.assertFalse(diagnostics["detected"], diagnostics)
         self.assertEqual(diagnostics["status"], "durak_click_trump_glyphs_not_paired")
-        self.assertEqual(diagnostics["search_roi_normalized"], [0.03, 0.16, 0.08, 0.28])
+        self.assertEqual(diagnostics["search_roi_normalized"], [0.03, 0.224, 0.08, 0.392])
 
     def test_opponent_hand_size_ocr_is_disabled(self):
         from engine.advisor import extract_vision_observation
