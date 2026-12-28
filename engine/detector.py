@@ -82,12 +82,13 @@ def _projection_peaks(mask: np.ndarray) -> tuple[int, list[int], np.ndarray]:
 def _classify_partial_trump_suit(
     suit_mask: np.ndarray, family: str
 ) -> tuple[str | None, float, dict[str, Any]]:
-    """Classify a partly covered suit pip from colour and its visible silhouette.
+    """Classify exposed suit fragments using the four visual patterns.
 
-    The rank has already supplied the card orientation. Red hearts retain two
-    rounded lobes and a central cleft; red diamonds are angular. Clubs retain
-    three petal fragments (which may be disconnected); other black silhouettes
-    are treated as spades. Very small/blank crops remain unknown.
+    The caller rotates the mask to the rank's upright orientation and has
+    already separated red from black ink. Hearts need two rounded lobes with
+    a visible cleft; clubs need a dominant centre petal plus two smaller side
+    petals; spades/diamonds need a complete, compact angular triangle.
+    Ambiguous fragments are deliberately left unknown.
     """
     if suit_mask is None or suit_mask.size == 0:
         return None, 0.0, {"reason": "empty_suit_crop"}
@@ -96,6 +97,7 @@ def _classify_partial_trump_suit(
             "reason": "suit_crop_too_thin",
             "crop_shape": list(suit_mask.shape[:2]),
         }
+
     binary = (suit_mask > 0).astype(np.uint8) * 255
     count, labels, stats, _centres = cv2.connectedComponentsWithStats(binary, 8)
     clean = np.zeros_like(binary)
@@ -117,14 +119,16 @@ def _classify_partial_trump_suit(
             "components": visible_components,
         }
 
-    # Close only hairline gaps. A club's three lobes remain separately countable
-    # unless they are visibly touching; the projection then catches the lobes.
     closed = cv2.morphologyEx(
         clean, cv2.MORPH_CLOSE,
         cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)),
         iterations=1,
     )
     peaks, peak_positions, projection = _projection_peaks(closed)
+    peak_strengths = [
+        float(projection[position]) for position in peak_positions
+    ]
+
     contour_list, _hierarchy = cv2.findContours(
         closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
     )
@@ -132,47 +136,94 @@ def _classify_partial_trump_suit(
     polygon_vertices = 0
     solidity = 0.0
     aspect = 0.0
+    fill_ratio = 0.0
+    touches_crop_border = False
     if largest is not None:
         perimeter = cv2.arcLength(largest, True)
         approx = cv2.approxPolyDP(largest, max(1.0, perimeter * 0.035), True)
         polygon_vertices = len(approx)
-        area = float(cv2.contourArea(largest))
+        contour_area = float(cv2.contourArea(largest))
         hull_area = float(cv2.contourArea(cv2.convexHull(largest)))
-        solidity = area / max(1.0, hull_area)
-        _x, _y, box_w, box_h = cv2.boundingRect(largest)
+        solidity = contour_area / max(1.0, hull_area)
+        bx, by, box_w, box_h = cv2.boundingRect(largest)
         aspect = box_w / max(1.0, float(box_h))
+        fill_ratio = contour_area / max(1.0, float(box_w * box_h))
+        touches_crop_border = (
+            bx <= 1 or by <= 1
+            or bx + box_w >= closed.shape[1] - 1
+            or by + box_h >= closed.shape[0] - 1
+        )
 
-    # Heart: two visible rounded lobes with a valley between them in the upper
-    # silhouette. If only one half remains visible, the red angular fallback
-    # deliberately stays conservative rather than guessing a heart.
-    heart_cleft = peaks >= 2 and (
-        peak_positions[-1] - peak_positions[0]
-        >= max(3, closed.shape[1] * 0.25)
+    # Two strong lobes plus a dip between them are the distinctive heart cue.
+    heart_valley_ratio: float | None = None
+    heart_cleft = False
+    if len(peak_positions) >= 2:
+        left_peak = peak_positions[0]
+        right_peak = peak_positions[-1]
+        left_strength = float(projection[left_peak])
+        right_strength = float(projection[right_peak])
+        if right_peak - left_peak >= max(3, int(round(closed.shape[1] * 0.25))):
+            valley = projection[left_peak + 1:right_peak]
+            if valley.size:
+                heart_valley_ratio = float(
+                    np.min(valley) / max(1.0, min(left_strength, right_strength))
+                )
+                heart_cleft = (
+                    min(left_strength, right_strength)
+                    >= float(projection.max(initial=0.0)) * 0.40
+                    and heart_valley_ratio <= 0.92
+                )
+
+    # A club has one complete centre petal and two smaller visible side petals.
+    club_petals = False
+    club_peak_data: list[float] = []
+    if len(peak_positions) >= 3:
+        strongest_three = sorted(
+            peak_positions, key=lambda item: float(projection[item]), reverse=True
+        )[:3]
+        strongest_three.sort()
+        club_peak_data = [
+            float(projection[position]) for position in strongest_three
+        ]
+        left_x, centre_x, right_x = strongest_three
+        centre_strength = club_peak_data[1]
+        side_ratio = min(club_peak_data[0], club_peak_data[2]) / max(
+            1.0, centre_strength
+        )
+        club_petals = (
+            right_x - left_x >= max(3, int(round(closed.shape[1] * 0.34))
+            )
+            and centre_x - left_x >= max(2, int(round(closed.shape[1] * 0.12))
+            )
+            and right_x - centre_x >= max(2, int(round(closed.shape[1] * 0.12))
+            )
+            and centre_strength >= max(club_peak_data[0], club_peak_data[2])
+            and side_ratio >= 0.20
+        )
+
+    # The triangular pip remains fully visible even when the card itself is
+    # half covered. A cut-off triangle or loose irregular blob is not enough.
+    triangle_like = (
+        largest is not None
+        and 3 <= polygon_vertices <= 5
+        and solidity >= 0.82
+        and 0.30 <= fill_ratio <= 0.78
+        and 0.45 <= aspect <= 1.80
+        and not touches_crop_border
     )
 
     if family == "red":
         if heart_cleft:
-            suit, confidence, rule = "H", 0.78, "two_visible_heart_lobes"
-        elif (
-            visible_components <= 2
-            and 3 <= polygon_vertices <= 5
-            and solidity >= 0.72
-        ):
-            # The red diamond mark is described as fully visible even when
-            # the card itself is half-covered: require a coherent angular pip.
-            suit, confidence, rule = "D", 0.76, "complete_red_angular_pip"
+            suit, confidence, rule = "H", 0.84, "two_rounded_heart_lobes_and_cleft"
+        elif triangle_like:
+            suit, confidence, rule = "D", 0.84, "complete_red_triangle"
         else:
             suit, confidence, rule = None, 0.0, "red_fragment_not_distinctive"
     else:
-        if visible_components >= 3 or peaks >= 3:
-            suit, confidence, rule = "C", 0.76, "three_club_petals"
-        elif (
-            visible_components <= 2
-            and 3 <= polygon_vertices <= 8
-            and solidity >= 0.60
-        ):
-            # A spade can retain a short stem attached to the triangular head.
-            suit, confidence, rule = "S", 0.76, "black_spade_triangle"
+        if club_petals:
+            suit, confidence, rule = "C", 0.84, "one_full_and_two_partial_club_petals"
+        elif triangle_like:
+            suit, confidence, rule = "S", 0.84, "complete_black_triangle"
         else:
             suit, confidence, rule = None, 0.0, "black_fragment_not_distinctive"
 
@@ -182,10 +233,20 @@ def _classify_partial_trump_suit(
         "components": visible_components,
         "projection_peaks": peaks,
         "peak_positions": peak_positions,
+        "peak_strengths": [round(value, 3) for value in peak_strengths],
+        "club_peak_strengths": [round(value, 3) for value in club_peak_data],
         "polygon_vertices": polygon_vertices,
         "solidity": round(solidity, 4),
         "aspect": round(aspect, 4),
+        "fill_ratio": round(fill_ratio, 4),
+        "touches_crop_border": touches_crop_border,
+        "triangle_like": triangle_like,
         "heart_cleft": heart_cleft,
+        "heart_valley_ratio": (
+            round(heart_valley_ratio, 4)
+            if heart_valley_ratio is not None else None
+        ),
+        "club_petals": club_petals,
         "ink_pixels": int(np.count_nonzero(closed)),
     }
 
@@ -812,6 +873,15 @@ class ScreenCardDetector:
         present; an ordinary played card elsewhere on the table is not a
         reliable indication of the trump suit.
         """
+        # Durak.click uses a black deck and the manually calibrated ROI.
+        # Inspect the exact user-selected window first. If it contains a pale
+        # card face but its glyphs are ambiguous, do not guess from elsewhere.
+        durak_diag, durak_debug = self._detect_durak_click_exposed_trump(frame)
+        if durak_diag.get("detected"):
+            return durak_diag, durak_debug
+        if durak_diag.get("status") != "durak_click_trump_face_missing":
+            return durak_diag, durak_debug
+
         height, width = frame.shape[:2]
         diag: dict[str, Any] = {
             "detected": False,
@@ -868,9 +938,6 @@ class ScreenCardDetector:
             candidates.append((score, (x, y, x + box_width, y + box_height)))
 
         if not candidates:
-            durak_diag, durak_debug = self._detect_durak_click_exposed_trump(frame)
-            if durak_diag.get("detected"):
-                return durak_diag, durak_debug
             return durak_diag, {"trump_deck_search": blue, **durak_debug}
 
         candidates.sort(key=lambda item: item[0], reverse=True)
