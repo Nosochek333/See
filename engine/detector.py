@@ -15,6 +15,12 @@ from .config import VisionConfig
 from .game_ui import detect_game_ui_state
 
 
+# Tight box around the exposed face-up trump card beside Durak.click's black
+# deck. Coordinates are normalized to the whole captured frame and calibrated
+# against the user's 1919x1079 screenshot.
+DURAK_CLICK_TRUMP_ROI = (0.032, 0.067, 0.235, 0.305)
+
+
 @dataclass(frozen=True)
 class CardDetection:
     rank: str
@@ -857,13 +863,19 @@ class ScreenCardDetector:
             "profile": "durak_click", "deck_back_bbox": None,
             "symbol_bbox": None, "rank_symbol_bbox": None,
             "rotation_degrees": None,
+            "search_region": None,
+            "search_roi_normalized": list(DURAK_CLICK_TRUMP_ROI),
         }
         if height < 80 or width < 80:
             empty["status"] = "frame_too_small"
             return empty, {}
 
-        x1, x2 = int(width * 0.034), int(width * 0.080)
-        y1, y2 = int(height * 0.205), int(height * 0.310)
+        rx1, rx2, ry1, ry2 = DURAK_CLICK_TRUMP_ROI
+        x1 = max(0, min(width - 1, int(round(width * rx1))))
+        x2 = max(x1 + 1, min(width, int(round(width * rx2))))
+        y1 = max(0, min(height - 1, int(round(height * ry1))))
+        y2 = max(y1 + 1, min(height, int(round(height * ry2))))
+        empty["search_region"] = [x1, y1, x2, y2]
         crop = frame[y1:y2, x1:x2]
         if crop.size == 0:
             return empty, {}
@@ -875,7 +887,10 @@ class ScreenCardDetector:
         if paper_ratio < 0.12:
             empty["status"] = "durak_click_trump_face_missing"
             empty["paper_ratio"] = round(paper_ratio, 4)
-            return empty, {"trump_durak_click_paper": paper.astype(np.uint8) * 255}
+            return empty, {
+                "trump_durak_click_roi": crop.copy(),
+                "trump_durak_click_paper": paper.astype(np.uint8) * 255,
+            }
 
         red_ink = (
             ((hue <= 12) | (hue >= 168))
@@ -889,6 +904,7 @@ class ScreenCardDetector:
 
         best_pair: tuple[float, dict[str, Any]] | None = None
         debug: dict[str, np.ndarray] = {
+            "trump_durak_click_roi": crop.copy(),
             "trump_durak_click_paper": paper.astype(np.uint8) * 255,
         }
         families = (
