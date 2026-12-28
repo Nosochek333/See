@@ -127,7 +127,7 @@ class DurakClickProfileTests(unittest.TestCase):
             hand=hand, table=table, trump_suit="п", trump_rank="3",
             game_prompt="defend", take_available=True, frame_sequence=1,
         ))
-        state = controller.initialize(trump_rank="3", opponent_count=6, attacker="auto")
+        state = controller.initialize(attacker="auto")
         self.assertEqual(state.attacker, "opponent")
         self.assertEqual(state.phase, "defend")
 
