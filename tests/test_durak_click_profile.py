@@ -125,6 +125,7 @@ class DurakClickProfileTests(unittest.TestCase):
         controller = DurakAdvisorController()
         controller.update_observation(VisionObservation(
             hand=hand, table=table, trump_suit="п", trump_rank="3",
+            opponent_count=6, opponent_count_confidence=0.95,
             game_prompt="defend", take_available=True, frame_sequence=1,
         ))
         state = controller.initialize(attacker="auto")
