@@ -124,6 +124,23 @@ def _classify_partial_trump_suit(
         cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)),
         iterations=1,
     )
+    closed_count, _closed_labels, closed_stats, closed_centres = (
+        cv2.connectedComponentsWithStats(closed, 8)
+    )
+    closed_components = []
+    for component_id in range(1, closed_count):
+        bx, by, box_w, box_h, area = map(int, closed_stats[component_id])
+        if area <= 0:
+            continue
+        closed_components.append({
+            "bbox": [bx, by, bx + box_w, by + box_h],
+            "area": area,
+            "centroid": [
+                round(float(closed_centres[component_id][0]), 2),
+                round(float(closed_centres[component_id][1]), 2),
+            ],
+            "aspect": round(box_w / max(1.0, float(box_h)), 4),
+        })
     peaks, peak_positions, projection = _projection_peaks(closed)
     peak_strengths = [
         float(projection[position]) for position in peak_positions
@@ -210,6 +227,9 @@ def _classify_partial_trump_suit(
         and 0.30 <= fill_ratio <= 0.78
         and 0.45 <= aspect <= 1.80
         and not touches_crop_border
+        # A genuine fully exposed triangle is one continuous pip. Several
+        # disconnected rounded fragments are more consistent with petals.
+        and len(closed_components) == 1
     )
 
     if family == "red":
@@ -231,6 +251,7 @@ def _classify_partial_trump_suit(
         "rule": rule,
         "visible_area": visible_area,
         "components": visible_components,
+        "closed_components": closed_components,
         "projection_peaks": peaks,
         "peak_positions": peak_positions,
         "peak_strengths": [round(value, 3) for value in peak_strengths],
