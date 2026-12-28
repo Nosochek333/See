@@ -22,14 +22,11 @@ jobs:
           VERSION="$(tr -d '\r\n' < VERSION)"
           ARCHIVE="See_Durak_AI_v${VERSION}.zip"
           mkdir -p dist
-          zip -r "dist/${ARCHIVE}" . \
-            -x ".git/*" \
-               "*/__pycache__/*" \
-               "*.pyc" \
-               ".venv/*" \
-               "venv/*" \
-               "debug/*" \
-               "dist/*"
+          # Package only tracked source/assets; this avoids including the ZIP
+          # itself or local untracked caches in the archive.
+          git ls-files -z \
+            | grep -zvE '(^|/)(__pycache__/|debug/)|\.pyc$|^\.venv/|^venv/' \
+            | xargs -0 zip -q "dist/${ARCHIVE}"
           test -s "dist/${ARCHIVE}"
           unzip -t "dist/${ARCHIVE}"
 
