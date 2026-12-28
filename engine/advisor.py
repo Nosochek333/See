@@ -146,7 +146,7 @@ def detect_opponent_card_count(frame: np.ndarray, templates) -> tuple[int | None
         smooth = cv2.GaussianBlur(
             projection.reshape(1, -1), (1, 3), 0
         ).reshape(-1)
-        min_distance = max(3, int(round(width / 1919.0 * 5)))
+        min_distance = max(4, int(round(width / 1919.0 * 6)))
         candidates = [
             (float(smooth[index]), index)
             for index in range(1, len(smooth) - 1)
