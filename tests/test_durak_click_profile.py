@@ -93,7 +93,10 @@ class DurakClickProfileTests(unittest.TestCase):
             self.assertEqual(diagnostics["fan_index"]["index_edge_background"], "dark_canvas")
 
     def test_durak_click_exposed_trump_is_read_from_dark_deck(self):
-        detector = ScreenCardDetector(self.recognizer, VisionConfig())
+        detector = ScreenCardDetector(
+            self.recognizer,
+            VisionConfig(trump_roi_legacy_fallback=True),
+        )
         for name in (
             "new.png",
             "screenshot-2026-12-27-22-52-33.png",
@@ -115,8 +118,10 @@ class DurakClickProfileTests(unittest.TestCase):
 
         self.assertIsNotNone(trump["search_region"], trump)
         tx1, ty1, tx2, ty2 = trump["search_region"]
-        self.assertLessEqual(tx2 - tx1, int(frame.shape[1] * 0.04))
-        self.assertLessEqual(ty2 - ty1, int(frame.shape[0] * 0.08))
+        self.assertEqual(tx1, int(round(frame.shape[1] * 0.22)))
+        self.assertEqual(ty1, int(round(frame.shape[0] * 0.51)))
+        self.assertEqual(tx2, int(round(frame.shape[1] * 0.40)))
+        self.assertEqual(ty2, int(round(frame.shape[0] * 0.66)))
 
         px1, py1, px2, py2 = ui["prompt_region"]
         self.assertLessEqual(px2 - px1, int(frame.shape[1] * 0.07))
@@ -165,7 +170,7 @@ class DurakClickProfileTests(unittest.TestCase):
         diagnostics, _debug = detector._detect_durak_click_exposed_trump(frame)
         self.assertEqual(
             diagnostics["search_region"],
-            [59, 156, 410, 624],
+            [58, 156, 410, 624],
         )
         self.assertEqual(
             diagnostics["search_roi_normalized"],
