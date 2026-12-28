@@ -1,0 +1,3738 @@
+{
+  "timestamp": "2026-12-28T22:35:11.907123+05:00",
+  "capture_origin": {
+    "x": 0,
+    "y": 0
+  },
+  "capture_fps_estimate": 47.458,
+  "tracking_fps_estimate": 51.53,
+  "recognition_fps_estimate": 1.34,
+  "processing_ms": 7.94,
+  "frame_sequence": 170,
+  "detection_count": 6,
+  "detections": [
+    {
+      "rank": "7",
+      "suit": "S",
+      "confidence": 0.7271,
+      "rank_confidence": 0.7271,
+      "suit_confidence": 0.7287,
+      "bbox": [
+        707,
+        916,
+        785,
+        1024
+      ]
+    },
+    {
+      "rank": "Q",
+      "suit": "C",
+      "confidence": 0.7939,
+      "rank_confidence": 0.9517,
+      "suit_confidence": 0.7939,
+      "bbox": [
+        793,
+        916,
+        870,
+        1025
+      ]
+    },
+    {
+      "rank": "J",
+      "suit": "C",
+      "confidence": 0.8336,
+      "rank_confidence": 0.9983,
+      "suit_confidence": 0.8336,
+      "bbox": [
+        878,
+        915,
+        955,
+        1025
+      ]
+    },
+    {
+      "rank": "9",
+      "suit": "D",
+      "confidence": 0.834,
+      "rank_confidence": 0.834,
+      "suit_confidence": 0.9958,
+      "bbox": [
+        963,
+        915,
+        1040,
+        1025
+      ]
+    },
+    {
+      "rank": "K",
+      "suit": "H",
+      "confidence": 0.9572,
+      "rank_confidence": 0.9804,
+      "suit_confidence": 0.9572,
+      "bbox": [
+        1048,
+        915,
+        1124,
+        1025
+      ]
+    },
+    {
+      "rank": "8",
+      "suit": "H",
+      "confidence": 0.8033,
+      "rank_confidence": 0.8033,
+      "suit_confidence": 0.9574,
+      "bbox": [
+        1132,
+        915,
+        1209,
+        1025
+      ]
+    }
+  ],
+  "diagnostics": {
+    "frame_shape": [
+      1080,
+      1920,
+      3
+    ],
+    "working_shape": [
+      675,
+      1200
+    ],
+    "scale": 0.625,
+    "processing_width": 1200,
+    "min_card_area_working_px": 1500.0,
+    "max_card_area_working_px": 226800.0,
+    "configured_min_card_area": 1500,
+    "ratio_range": [
+      0.5,
+      0.88
+    ],
+    "fill_range": [
+      0.4,
+      1.25
+    ],
+    "scene_profile": "generic",
+    "green_table_bounds_full_px": null,
+    "white_card_surface_min_ratio": 0.52,
+    "masks": {
+      "otsu": {
+        "contours_total": 269,
+        "contours_examined": 269,
+        "contours_skipped_limit": 0,
+        "reject_aspect_ratio": 8,
+        "passed_geometry": 6,
+        "reject_contour_too_small": 255
+      },
+      "threshold_150": {
+        "contours_total": 112,
+        "contours_examined": 112,
+        "contours_skipped_limit": 0,
+        "reject_aspect_ratio": 10,
+        "passed_geometry": 6,
+        "reject_contour_too_small": 96
+      },
+      "threshold_185": {
+        "contours_total": 61,
+        "contours_examined": 61,
+        "contours_skipped_limit": 0,
+        "reject_aspect_ratio": 10,
+        "passed_geometry": 6,
+        "reject_rect_too_small": 1,
+        "reject_contour_too_small": 44
+      },
+      "threshold_215": {
+        "contours_total": 17,
+        "contours_examined": 17,
+        "contours_skipped_limit": 0,
+        "reject_aspect_ratio": 3,
+        "reject_contour_too_small": 14
+      },
+      "edges": {
+        "contours_total": 450,
+        "contours_examined": 450,
+        "contours_skipped_limit": 0,
+        "reject_aspect_ratio": 38,
+        "passed_geometry": 7,
+        "reject_rect_too_small": 6,
+        "reject_contour_too_small": 399
+      }
+    },
+    "candidates_before_dedup": 25,
+    "candidates_after_dedup": 6,
+    "candidates": [
+      {
+        "mask": "otsu",
+        "bbox": [
+          1132,
+          915,
+          1209,
+          1025
+        ],
+        "quad": [
+          [
+            1136,
+            915
+          ],
+          [
+            1132,
+            1022
+          ],
+          [
+            1206,
+            1025
+          ],
+          [
+            1209,
+            916
+          ]
+        ],
+        "contour_area": 8620.8,
+        "rect_area": 8655.4,
+        "ratio": 0.7101,
+        "fill": 0.996,
+        "score": 0.9861,
+        "status": "selected_for_recognition",
+        "white_surface_ratio": 0.8188,
+        "recognized_rank": "8",
+        "recognized_suit": "H",
+        "confidence": 0.8033,
+        "rank_confidence": 0.8033,
+        "suit_confidence": 0.9574,
+        "recognition_orientation": 0,
+        "recognition_status": "recognized"
+      },
+      {
+        "mask": "otsu",
+        "bbox": [
+          1048,
+          915,
+          1124,
+          1025
+        ],
+        "quad": [
+          [
+            1051,
+            915
+          ],
+          [
+            1048,
+            1022
+          ],
+          [
+            1121,
+            1025
+          ],
+          [
+            1124,
+            916
+          ]
+        ],
+        "contour_area": 8620.8,
+        "rect_area": 8655.4,
+        "ratio": 0.7101,
+        "fill": 0.996,
+        "score": 0.9861,
+        "status": "selected_for_recognition",
+        "white_surface_ratio": 0.8055,
+        "recognized_rank": "K",
+        "recognized_suit": "H",
+        "confidence": 0.9572,
+        "rank_confidence": 0.9804,
+        "suit_confidence": 0.9572,
+        "recognition_orientation": 0,
+        "recognition_status": "recognized"
+      },
+      {
+        "mask": "otsu",
+        "bbox": [
+          793,
+          916,
+          870,
+          1025
+        ],
+        "quad": [
+          [
+            793,
+            916
+          ],
+          [
+            793,
+            1022
+          ],
+          [
+            867,
+            1025
+          ],
+          [
+            870,
+            918
+          ]
+        ],
+        "contour_area": 8620.8,
+        "rect_area": 8655.4,
+        "ratio": 0.7101,
+        "fill": 0.996,
+        "score": 0.9861,
+        "status": "selected_for_recognition",
+        "white_surface_ratio": 0.7488,
+        "recognized_rank": "Q",
+        "recognized_suit": "C",
+        "confidence": 0.7939,
+        "rank_confidence": 0.9517,
+        "suit_confidence": 0.7939,
+        "recognition_orientation": 0,
+        "recognition_status": "recognized"
+      },
+      {
+        "mask": "otsu",
+        "bbox": [
+          707,
+          916,
+          785,
+          1024
+        ],
+        "quad": [
+          [
+            708,
+            916
+          ],
+          [
+            707,
+            1020
+          ],
+          [
+            784,
+            1024
+          ],
+          [
+            785,
+            918
+          ]
+        ],
+        "contour_area": 8620.8,
+        "rect_area": 8655.4,
+        "ratio": 0.7101,
+        "fill": 0.996,
+        "score": 0.9861,
+        "status": "selected_for_recognition",
+        "white_surface_ratio": 0.8408,
+        "recognized_rank": "7",
+        "recognized_suit": "S",
+        "confidence": 0.7271,
+        "rank_confidence": 0.7271,
+        "suit_confidence": 0.7287,
+        "recognition_orientation": 0,
+        "recognition_status": "recognized"
+      },
+      {
+        "mask": "otsu",
+        "bbox": [
+          963,
+          915,
+          1040,
+          1025
+        ],
+        "quad": [
+          [
+            966,
+            915
+          ],
+          [
+            963,
+            1022
+          ],
+          [
+            1036,
+            1025
+          ],
+          [
+            1040,
+            918
+          ]
+        ],
+        "contour_area": 8591.4,
+        "rect_area": 8655.4,
+        "ratio": 0.7101,
+        "fill": 0.9926,
+        "score": 0.9845,
+        "status": "selected_for_recognition",
+        "white_surface_ratio": 0.8662,
+        "recognized_rank": "9",
+        "recognized_suit": "D",
+        "confidence": 0.834,
+        "rank_confidence": 0.834,
+        "suit_confidence": 0.9958,
+        "recognition_orientation": 0,
+        "recognition_status": "recognized"
+      },
+      {
+        "mask": "otsu",
+        "bbox": [
+          878,
+          915,
+          955,
+          1025
+        ],
+        "quad": [
+          [
+            881,
+            915
+          ],
+          [
+            878,
+            1022
+          ],
+          [
+            952,
+            1025
+          ],
+          [
+            955,
+            918
+          ]
+        ],
+        "contour_area": 8591.4,
+        "rect_area": 8655.4,
+        "ratio": 0.7101,
+        "fill": 0.9926,
+        "score": 0.9845,
+        "status": "selected_for_recognition",
+        "white_surface_ratio": 0.8067,
+        "recognized_rank": "J",
+        "recognized_suit": "C",
+        "confidence": 0.8336,
+        "rank_confidence": 0.9983,
+        "suit_confidence": 0.8336,
+        "recognition_orientation": 0,
+        "recognition_status": "recognized"
+      },
+      {
+        "mask": "threshold_150",
+        "bbox": [
+          1049,
+          916,
+          1124,
+          1024
+        ],
+        "quad": [
+          [
+            1051,
+            916
+          ],
+          [
+            1049,
+            1022
+          ],
+          [
+            1121,
+            1024
+          ],
+          [
+            1124,
+            920
+          ]
+        ],
+        "contour_area": 8268.8,
+        "rect_area": 8355.8,
+        "ratio": 0.7059,
+        "fill": 0.9896,
+        "score": 0.9725,
+        "status": "duplicate_overlap"
+      },
+      {
+        "mask": "threshold_150",
+        "bbox": [
+          793,
+          916,
+          868,
+          1024
+        ],
+        "quad": [
+          [
+            796,
+            916
+          ],
+          [
+            793,
+            1020
+          ],
+          [
+            867,
+            1024
+          ],
+          [
+            868,
+            918
+          ]
+        ],
+        "contour_area": 8266.2,
+        "rect_area": 8355.8,
+        "ratio": 0.7059,
+        "fill": 0.9893,
+        "score": 0.9724,
+        "status": "duplicate_overlap"
+      },
+      {
+        "mask": "threshold_150",
+        "bbox": [
+          964,
+          916,
+          1040,
+          1024
+        ],
+        "quad": [
+          [
+            966,
+            916
+          ],
+          [
+            964,
+            1022
+          ],
+          [
+            1036,
+            1024
+          ],
+          [
+            1040,
+            920
+          ]
+        ],
+        "contour_area": 8162.6,
+        "rect_area": 8355.8,
+        "ratio": 0.7059,
+        "fill": 0.9769,
+        "score": 0.9668,
+        "status": "duplicate_overlap"
+      },
+      {
+        "mask": "threshold_150",
+        "bbox": [
+          878,
+          916,
+          953,
+          1024
+        ],
+        "quad": [
+          [
+            881,
+            916
+          ],
+          [
+            878,
+            1020
+          ],
+          [
+            952,
+            1024
+          ],
+          [
+            953,
+            918
+          ]
+        ],
+        "contour_area": 8151.0,
+        "rect_area": 8355.8,
+        "ratio": 0.7059,
+        "fill": 0.9755,
+        "score": 0.9662,
+        "status": "duplicate_overlap"
+      },
+      {
+        "mask": "edges",
+        "bbox": [
+          964,
+          916,
+          1040,
+          1024
+        ],
+        "quad": [
+          [
+            968,
+            916
+          ],
+          [
+            1040,
+            921
+          ],
+          [
+            1035,
+            1024
+          ],
+          [
+            964,
+            1020
+          ]
+        ],
+        "contour_area": 7891.2,
+        "rect_area": 8355.8,
+        "ratio": 0.7059,
+        "fill": 0.9444,
+        "score": 0.9522,
+        "status": "duplicate_overlap"
+      },
+      {
+        "mask": "edges",
+        "bbox": [
+          878,
+          916,
+          955,
+          1024
+        ],
+        "quad": [
+          [
+            883,
+            916
+          ],
+          [
+            955,
+            921
+          ],
+          [
+            950,
+            1024
+          ],
+          [
+            878,
+            1019
+          ]
+        ],
+        "contour_area": 7836.2,
+        "rect_area": 8355.8,
+        "ratio": 0.7059,
+        "fill": 0.9378,
+        "score": 0.9492,
+        "status": "duplicate_overlap"
+      },
+      {
+        "mask": "edges",
+        "bbox": [
+          1049,
+          916,
+          1124,
+          1024
+        ],
+        "quad": [
+          [
+            1052,
+            916
+          ],
+          [
+            1124,
+            921
+          ],
+          [
+            1120,
+            1024
+          ],
+          [
+            1049,
+            1020
+          ]
+        ],
+        "contour_area": 7804.2,
+        "rect_area": 8355.8,
+        "ratio": 0.7059,
+        "fill": 0.934,
+        "score": 0.9475,
+        "status": "duplicate_overlap"
+      },
+      {
+        "mask": "edges",
+        "bbox": [
+          793,
+          915,
+          868,
+          1024
+        ],
+        "quad": [
+          [
+            800,
+            915
+          ],
+          [
+            868,
+            920
+          ],
+          [
+            865,
+            1024
+          ],
+          [
+            793,
+            1019
+          ]
+        ],
+        "contour_area": 7733.8,
+        "rect_area": 8355.8,
+        "ratio": 0.7059,
+        "fill": 0.9256,
+        "score": 0.9437,
+        "status": "duplicate_overlap"
+      },
+      {
+        "mask": "threshold_150",
+        "bbox": [
+          1134,
+          916,
+          1208,
+          1024
+        ],
+        "quad": [
+          [
+            1136,
+            916
+          ],
+          [
+            1134,
+            1022
+          ],
+          [
+            1206,
+            1024
+          ],
+          [
+            1208,
+            916
+          ]
+        ],
+        "contour_area": 8152.3,
+        "rect_area": 8181.8,
+        "ratio": 0.6912,
+        "fill": 0.9964,
+        "score": 0.9388,
+        "status": "duplicate_overlap"
+      },
+      {
+        "mask": "threshold_150",
+        "bbox": [
+          708,
+          916,
+          784,
+          1024
+        ],
+        "quad": [
+          [
+            710,
+            916
+          ],
+          [
+            708,
+            1020
+          ],
+          [
+            782,
+            1024
+          ],
+          [
+            784,
+            918
+          ]
+        ],
+        "contour_area": 8096.0,
+        "rect_area": 8181.8,
+        "ratio": 0.6912,
+        "fill": 0.9895,
+        "score": 0.9357,
+        "status": "duplicate_overlap"
+      },
+      {
+        "mask": "threshold_185",
+        "bbox": [
+          966,
+          918,
+          1038,
+          1022
+        ],
+        "quad": [
+          [
+            966,
+            918
+          ],
+          [
+            966,
+            1022
+          ],
+          [
+            1036,
+            1022
+          ],
+          [
+            1038,
+            920
+          ]
+        ],
+        "contour_area": 7358.7,
+        "rect_area": 7772.2,
+        "ratio": 0.697,
+        "fill": 0.9468,
+        "score": 0.931,
+        "status": "duplicate_overlap"
+      },
+      {
+        "mask": "threshold_185",
+        "bbox": [
+          880,
+          918,
+          953,
+          1022
+        ],
+        "quad": [
+          [
+            881,
+            918
+          ],
+          [
+            880,
+            1020
+          ],
+          [
+            952,
+            1022
+          ],
+          [
+            953,
+            920
+          ]
+        ],
+        "contour_area": 7294.7,
+        "rect_area": 7772.2,
+        "ratio": 0.697,
+        "fill": 0.9386,
+        "score": 0.9273,
+        "status": "duplicate_overlap"
+      },
+      {
+        "mask": "threshold_185",
+        "bbox": [
+          1051,
+          918,
+          1123,
+          1022
+        ],
+        "quad": [
+          [
+            1051,
+            918
+          ],
+          [
+            1051,
+            1022
+          ],
+          [
+            1121,
+            1022
+          ],
+          [
+            1123,
+            920
+          ]
+        ],
+        "contour_area": 7265.3,
+        "rect_area": 7772.2,
+        "ratio": 0.697,
+        "fill": 0.9348,
+        "score": 0.9256,
+        "status": "duplicate_overlap"
+      },
+      {
+        "mask": "threshold_185",
+        "bbox": [
+          795,
+          916,
+          868,
+          1022
+        ],
+        "quad": [
+          [
+            868,
+            1022
+          ],
+          [
+            795,
+            1022
+          ],
+          [
+            795,
+            916
+          ],
+          [
+            868,
+            916
+          ]
+        ],
+        "contour_area": 7150.1,
+        "rect_area": 7772.2,
+        "ratio": 0.697,
+        "fill": 0.92,
+        "score": 0.9189,
+        "status": "duplicate_overlap"
+      },
+      {
+        "mask": "edges",
+        "bbox": [
+          708,
+          916,
+          784,
+          1024
+        ],
+        "quad": [
+          [
+            712,
+            916
+          ],
+          [
+            784,
+            920
+          ],
+          [
+            780,
+            1024
+          ],
+          [
+            708,
+            1019
+          ]
+        ],
+        "contour_area": 7756.8,
+        "rect_area": 8181.8,
+        "ratio": 0.6912,
+        "fill": 0.9481,
+        "score": 0.9171,
+        "status": "duplicate_overlap"
+      },
+      {
+        "mask": "edges",
+        "bbox": [
+          1134,
+          916,
+          1209,
+          1024
+        ],
+        "quad": [
+          [
+            1137,
+            916
+          ],
+          [
+            1209,
+            921
+          ],
+          [
+            1204,
+            1024
+          ],
+          [
+            1134,
+            1020
+          ]
+        ],
+        "contour_area": 7708.2,
+        "rect_area": 8181.8,
+        "ratio": 0.6912,
+        "fill": 0.9421,
+        "score": 0.9144,
+        "status": "duplicate_overlap"
+      },
+      {
+        "mask": "threshold_185",
+        "bbox": [
+          710,
+          916,
+          782,
+          1022
+        ],
+        "quad": [
+          [
+            713,
+            916
+          ],
+          [
+            710,
+            1020
+          ],
+          [
+            780,
+            1022
+          ],
+          [
+            782,
+            918
+          ]
+        ],
+        "contour_area": 7220.5,
+        "rect_area": 7603.2,
+        "ratio": 0.6818,
+        "fill": 0.9497,
+        "score": 0.8944,
+        "status": "duplicate_overlap"
+      },
+      {
+        "mask": "threshold_185",
+        "bbox": [
+          1136,
+          918,
+          1208,
+          1022
+        ],
+        "quad": [
+          [
+            1136,
+            918
+          ],
+          [
+            1136,
+            1020
+          ],
+          [
+            1206,
+            1022
+          ],
+          [
+            1208,
+            920
+          ]
+        ],
+        "contour_area": 7209.0,
+        "rect_area": 7603.2,
+        "ratio": 0.6818,
+        "fill": 0.9481,
+        "score": 0.8937,
+        "status": "duplicate_overlap"
+      },
+      {
+        "mask": "edges",
+        "bbox": [
+          6,
+          286,
+          136,
+          380
+        ],
+        "quad": [
+          [
+            136,
+            380
+          ],
+          [
+            6,
+            380
+          ],
+          [
+            6,
+            286
+          ],
+          [
+            136,
+            286
+          ]
+        ],
+        "contour_area": 9975.0,
+        "rect_area": 12234.2,
+        "ratio": 0.7284,
+        "fill": 0.8153,
+        "score": 0.8834,
+        "status": "outside_detection_zones"
+      },
+      {
+        "mask": "fan-index",
+        "bbox": [
+          1070,
+          924,
+          1155,
+          1043
+        ],
+        "quad": [
+          [
+            1071,
+            928
+          ],
+          [
+            1150,
+            925
+          ],
+          [
+            1155,
+            1039
+          ],
+          [
+            1076,
+            1043
+          ]
+        ],
+        "status": "selected_for_recognition",
+        "recognition_status": "duplicate_full_card",
+        "recognized_rank": "K",
+        "recognized_suit": "H",
+        "confidence": 0.8684,
+        "rank_confidence": 1.0,
+        "suit_confidence": 0.7542,
+        "rank_component_bbox": [
+          1075,
+          932,
+          1101,
+          961
+        ],
+        "suit_component_bbox": [
+          1136,
+          936,
+          1143,
+          945
+        ],
+        "fan_angle_degrees": -17.26,
+        "index_bbox": [
+          1068,
+          916,
+          1149,
+          971
+        ]
+      },
+      {
+        "mask": "fan-index",
+        "bbox": [
+          987,
+          923,
+          1072,
+          1041
+        ],
+        "quad": [
+          [
+            988,
+            928
+          ],
+          [
+            1066,
+            924
+          ],
+          [
+            1073,
+            1037
+          ],
+          [
+            995,
+            1041
+          ]
+        ],
+        "status": "selected_for_recognition",
+        "recognition_status": "duplicate_full_card",
+        "recognized_rank": "9",
+        "recognized_suit": "H",
+        "confidence": 0.8654,
+        "rank_confidence": 0.9314,
+        "suit_confidence": 0.8041,
+        "rank_component_bbox": [
+          992,
+          932,
+          1012,
+          961
+        ],
+        "suit_component_bbox": [
+          1052,
+          936,
+          1059,
+          944
+        ],
+        "fan_angle_degrees": -17.63,
+        "index_bbox": [
+          985,
+          916,
+          1065,
+          971
+        ]
+      },
+      {
+        "mask": "fan-index",
+        "bbox": [
+          813,
+          914,
+          911,
+          1041
+        ],
+        "quad": [
+          [
+            813,
+            928
+          ],
+          [
+            892,
+            915
+          ],
+          [
+            911,
+            1029
+          ],
+          [
+            832,
+            1042
+          ]
+        ],
+        "status": "selected_for_recognition",
+        "recognition_status": "duplicate_full_card",
+        "recognized_rank": "Q",
+        "recognized_suit": "S",
+        "confidence": 0.8319,
+        "rank_confidence": 1.0,
+        "suit_confidence": 0.6921,
+        "rank_component_bbox": [
+          818,
+          931,
+          847,
+          963
+        ],
+        "suit_component_bbox": [
+          881,
+          936,
+          889,
+          945
+        ],
+        "fan_angle_degrees": -18.92,
+        "index_bbox": [
+          811,
+          914,
+          895,
+          973
+        ]
+      },
+      {
+        "mask": "fan-index",
+        "bbox": [
+          729,
+          968,
+          792,
+          1059
+        ],
+        "quad": [
+          [
+            729,
+            968
+          ],
+          [
+            792,
+            968
+          ],
+          [
+            792,
+            1059
+          ],
+          [
+            729,
+            1059
+          ]
+        ],
+        "status": "selected_for_recognition",
+        "recognition_status": "duplicate_full_card",
+        "recognized_rank": "Q",
+        "recognized_suit": "S",
+        "confidence": 0.7253,
+        "rank_confidence": 0.7006,
+        "suit_confidence": 0.7508,
+        "rank_component_bbox": [
+          733,
+          972,
+          761,
+          1006
+        ],
+        "suit_component_bbox": [
+          778,
+          997,
+          784,
+          1005
+        ],
+        "fan_angle_degrees": -1.68,
+        "index_bbox": [
+          721,
+          958,
+          796,
+          1027
+        ]
+      },
+      {
+        "mask": "fan-index",
+        "bbox": [
+          1002,
+          964,
+          1138,
+          1079
+        ],
+        "quad": [
+          [
+            1071,
+            964
+          ],
+          [
+            1139,
+            1012
+          ],
+          [
+            1070,
+            1079
+          ],
+          [
+            1002,
+            1063
+          ]
+        ],
+        "status": "selected_for_recognition",
+        "recognition_status": "duplicate_full_card",
+        "recognized_rank": "Q",
+        "recognized_suit": "D",
+        "confidence": 0.7559,
+        "rank_confidence": 0.7366,
+        "suit_confidence": 0.7758,
+        "rank_component_bbox": [
+          1072,
+          970,
+          1094,
+          993
+        ],
+        "suit_component_bbox": [
+          1116,
+          1010,
+          1124,
+          1019
+        ],
+        "fan_angle_degrees": 35.1,
+        "index_bbox": [
+          1058,
+          957,
+          1138,
+          1034
+        ]
+      },
+      {
+        "mask": "fan-index",
+        "bbox": [
+          1082,
+          964,
+          1221,
+          1079
+        ],
+        "quad": [
+          [
+            1156,
+            964
+          ],
+          [
+            1222,
+            1016
+          ],
+          [
+            1148,
+            1079
+          ],
+          [
+            1082,
+            1059
+          ]
+        ],
+        "status": "selected_for_recognition",
+        "recognition_status": "duplicate_full_card",
+        "recognized_rank": "Q",
+        "recognized_suit": "D",
+        "confidence": 0.7308,
+        "rank_confidence": 0.7366,
+        "suit_confidence": 0.725,
+        "rank_component_bbox": [
+          1157,
+          970,
+          1179,
+          993
+        ],
+        "suit_component_bbox": [
+          1202,
+          1010,
+          1209,
+          1019
+        ],
+        "fan_angle_degrees": 34.73,
+        "index_bbox": [
+          1144,
+          957,
+          1223,
+          1033
+        ]
+      }
+    ],
+    "recognized": [
+      {
+        "candidate": 1,
+        "bbox": [
+          1132,
+          915,
+          1209,
+          1025
+        ],
+        "status": "recognized",
+        "rank": "8",
+        "suit": "H",
+        "confidence": 0.8033,
+        "white_surface_ratio": 0.8188
+      },
+      {
+        "candidate": 2,
+        "bbox": [
+          1048,
+          915,
+          1124,
+          1025
+        ],
+        "status": "recognized",
+        "rank": "K",
+        "suit": "H",
+        "confidence": 0.9572,
+        "white_surface_ratio": 0.8055
+      },
+      {
+        "candidate": 3,
+        "bbox": [
+          793,
+          916,
+          870,
+          1025
+        ],
+        "status": "recognized",
+        "rank": "Q",
+        "suit": "C",
+        "confidence": 0.7939,
+        "white_surface_ratio": 0.7488
+      },
+      {
+        "candidate": 4,
+        "bbox": [
+          707,
+          916,
+          785,
+          1024
+        ],
+        "status": "recognized",
+        "rank": "7",
+        "suit": "S",
+        "confidence": 0.7271,
+        "white_surface_ratio": 0.8408
+      },
+      {
+        "candidate": 5,
+        "bbox": [
+          963,
+          915,
+          1040,
+          1025
+        ],
+        "status": "recognized",
+        "rank": "9",
+        "suit": "D",
+        "confidence": 0.834,
+        "white_surface_ratio": 0.8662
+      },
+      {
+        "candidate": 6,
+        "bbox": [
+          878,
+          915,
+          955,
+          1025
+        ],
+        "status": "recognized",
+        "rank": "J",
+        "suit": "C",
+        "confidence": 0.8336,
+        "white_surface_ratio": 0.8067
+      }
+    ],
+    "timings_ms": {
+      "preprocess": 25.27,
+      "contours_and_dedup": 18.93,
+      "full_cards": 33.46,
+      "fan_and_merge": 614.15,
+      "total": 691.8
+    },
+    "candidates_outside_zones": 1,
+    "zones_normalized": {
+      "hand": [
+        0.24,
+        0.78,
+        0.76,
+        0.985
+      ],
+      "table": [
+        0.22,
+        0.25,
+        0.78,
+        0.7
+      ]
+    },
+    "trump": {
+      "detected": false,
+      "suit": null,
+      "rank": null,
+      "confidence": 0.0,
+      "rank_confidence": 0.0,
+      "suit_confidence": 0.0,
+      "status": "durak_click_trump_glyphs_not_paired",
+      "profile": "durak_click",
+      "deck_back_bbox": null,
+      "symbol_bbox": null,
+      "rank_symbol_bbox": null,
+      "rotation_degrees": null,
+      "search_region": [
+        58,
+        242,
+        154,
+        423
+      ],
+      "search_roi_normalized": [
+        0.03,
+        0.224,
+        0.08,
+        0.392
+      ],
+      "legacy_fallback_enabled": false,
+      "partial_suit_candidates": [
+        {
+          "rank": "K",
+          "rank_confidence": 0.7089,
+          "rank_component_rank": "K",
+          "rank_component_confidence": 1.0,
+          "rank_angle": 0,
+          "family": "black",
+          "suit": null,
+          "suit_confidence": 0.0,
+          "suit_region": [
+            6,
+            106,
+            96,
+            171
+          ],
+          "rank_component_bbox": [
+            100,
+            328,
+            122,
+            347
+          ],
+          "rule": "black_fragment_not_distinctive",
+          "visible_area": 654,
+          "components": 1,
+          "closed_components": [
+            {
+              "bbox": [
+                6,
+                0,
+                77,
+                25
+              ],
+              "area": 655,
+              "centroid": [
+                40.89,
+                17.08
+              ],
+              "aspect": 2.84
+            }
+          ],
+          "projection_peaks": 5,
+          "peak_positions": [
+            8,
+            22,
+            36,
+            50,
+            73
+          ],
+          "peak_strengths": [
+            25.0,
+            6.0,
+            6.0,
+            6.0,
+            24.4
+          ],
+          "club_peak_strengths": [
+            25.0,
+            6.0,
+            24.4
+          ],
+          "polygon_vertices": 6,
+          "solidity": 0.3257,
+          "aspect": 2.84,
+          "fill_ratio": 0.3073,
+          "touches_crop_border": true,
+          "triangle_like": false,
+          "heart_cleft": true,
+          "heart_valley_ratio": 0.2459,
+          "club_petals": false,
+          "ink_pixels": 655
+        },
+        {
+          "rank": "K",
+          "rank_confidence": 1.0,
+          "rank_component_rank": "K",
+          "rank_component_confidence": 1.0,
+          "rank_angle": 90,
+          "family": "black",
+          "suit": null,
+          "suit_confidence": 0.0,
+          "suit_region": [
+            55,
+            55,
+            136,
+            96
+          ],
+          "rank_component_bbox": [
+            100,
+            328,
+            122,
+            347
+          ],
+          "rule": "black_fragment_not_distinctive",
+          "visible_area": 849,
+          "components": 1,
+          "closed_components": [
+            {
+              "bbox": [
+                4,
+                0,
+                76,
+                29
+              ],
+              "area": 853,
+              "centroid": [
+                39.48,
+                18.99
+              ],
+              "aspect": 2.4828
+            }
+          ],
+          "projection_peaks": 3,
+          "peak_positions": [
+            6,
+            40,
+            72
+          ],
+          "peak_strengths": [
+            20.0,
+            11.0,
+            20.0
+          ],
+          "club_peak_strengths": [
+            20.0,
+            11.0,
+            20.0
+          ],
+          "polygon_vertices": 7,
+          "solidity": 0.3649,
+          "aspect": 2.4828,
+          "fill_ratio": 0.3475,
+          "touches_crop_border": true,
+          "triangle_like": false,
+          "heart_cleft": true,
+          "heart_valley_ratio": 0.0,
+          "club_petals": false,
+          "ink_pixels": 853
+        }
+      ],
+      "paper_ratio": 0.1748,
+      "component_candidates": [
+        {
+          "bbox": [
+            112,
+            310,
+            118,
+            315
+          ],
+          "area": 21,
+          "family": "black",
+          "rank_scores": [
+            [
+              0.5623108718907996,
+              "Q",
+              0
+            ],
+            [
+              0.5757355567272847,
+              "Q",
+              90
+            ],
+            [
+              0.5417428961071862,
+              "A",
+              180
+            ],
+            [
+              0.5494668819530889,
+              "Q",
+              270
+            ]
+          ],
+          "suit_scores": [
+            [
+              0.49093371183372997,
+              "C",
+              0
+            ],
+            [
+              0.5949551698115096,
+              "S",
+              90
+            ],
+            [
+              0.5860356332711215,
+              "C",
+              180
+            ],
+            [
+              0.6200295227170496,
+              "S",
+              270
+            ]
+          ]
+        },
+        {
+          "bbox": [
+            100,
+            328,
+            122,
+            347
+          ],
+          "area": 255,
+          "family": "black",
+          "rank_scores": [
+            [
+              0.7088825961373473,
+              "K",
+              0
+            ],
+            [
+              1.0,
+              "K",
+              90
+            ],
+            [
+              0.5612064979660195,
+              "K",
+              180
+            ],
+            [
+              0.5357859382162984,
+              "K",
+              270
+            ]
+          ],
+          "suit_scores": [
+            [
+              0.3427364998069367,
+              "C",
+              0
+            ],
+            [
+              0.281198332156609,
+              "C",
+              90
+            ],
+            [
+              0.299575587983161,
+              "C",
+              180
+            ],
+            [
+              0.20236198775347303,
+              "C",
+              270
+            ]
+          ]
+        }
+      ]
+    },
+    "game_ui": {
+      "profile": "durak_click",
+      "prompt": "your_turn",
+      "prompt_text": "Ваш ход!",
+      "take_available": false,
+      "confidence": 1.0,
+      "green_pixels": 362,
+      "red_pixels": 0,
+      "blue_pixels": 0,
+      "prompt_region": [
+        902,
+        626,
+        1018,
+        691
+      ],
+      "prompt_roi_normalized": [
+        0.47,
+        0.58,
+        0.53,
+        0.64
+      ],
+      "take_button_region": [
+        806,
+        724,
+        1114,
+        864
+      ]
+    },
+    "fan_index": {
+      "enabled": true,
+      "zone": "hand",
+      "search_region": [
+        461,
+        842,
+        1459,
+        1064
+      ],
+      "index_edge_validation_enabled": true,
+      "index_edge_background": "dark_canvas",
+      "green_background_coverage": 0.0009,
+      "dark_background_coverage": 0.7623,
+      "index_edge_pairs_tested": 40,
+      "index_edge_pairs_rejected": 6,
+      "index_edge_fallbacks": 6,
+      "search_region_pixels": 221556,
+      "components": 31,
+      "rank_role_components": 24,
+      "suit_role_components": 26,
+      "dual_role_components": 19,
+      "geometric_hypotheses": 34,
+      "deskewed_pairs": 34,
+      "rotation_retries": 106,
+      "classification_ms": 541.94,
+      "pair_candidates": 13,
+      "selected_pairs": 6,
+      "matching_strategy": "maximum_weight_conflict_free",
+      "accepted": 0,
+      "expected_hand_cards": 6,
+      "missing_hand_cards": 0,
+      "hand_complete": true,
+      "rejected": 0,
+      "components_debug": [
+        {
+          "id": 3,
+          "color": "black",
+          "bbox": [
+            733,
+            972,
+            761,
+            1006
+          ],
+          "area": 296
+        },
+        {
+          "id": 6,
+          "color": "black",
+          "bbox": [
+            778,
+            997,
+            784,
+            1005
+          ],
+          "area": 33
+        },
+        {
+          "id": 7,
+          "color": "black",
+          "bbox": [
+            778,
+            1010,
+            784,
+            1019
+          ],
+          "area": 31
+        },
+        {
+          "id": 9,
+          "color": "black",
+          "bbox": [
+            797,
+            936,
+            805,
+            944
+          ],
+          "area": 40
+        },
+        {
+          "id": 10,
+          "color": "black",
+          "bbox": [
+            815,
+            970,
+            850,
+            1006
+          ],
+          "area": 383
+        },
+        {
+          "id": 11,
+          "color": "black",
+          "bbox": [
+            818,
+            931,
+            847,
+            963
+          ],
+          "area": 490
+        },
+        {
+          "id": 12,
+          "color": "black",
+          "bbox": [
+            859,
+            1008,
+            869,
+            1019
+          ],
+          "area": 65
+        },
+        {
+          "id": 13,
+          "color": "black",
+          "bbox": [
+            860,
+            997,
+            868,
+            1005
+          ],
+          "area": 42
+        },
+        {
+          "id": 14,
+          "color": "black",
+          "bbox": [
+            881,
+            923,
+            888,
+            932
+          ],
+          "area": 39
+        },
+        {
+          "id": 15,
+          "color": "black",
+          "bbox": [
+            881,
+            936,
+            889,
+            945
+          ],
+          "area": 44
+        },
+        {
+          "id": 16,
+          "color": "black",
+          "bbox": [
+            900,
+            970,
+            935,
+            1006
+          ],
+          "area": 383
+        },
+        {
+          "id": 18,
+          "color": "black",
+          "bbox": [
+            946,
+            997,
+            954,
+            1006
+          ],
+          "area": 44
+        },
+        {
+          "id": 19,
+          "color": "black",
+          "bbox": [
+            947,
+            1010,
+            954,
+            1019
+          ],
+          "area": 38
+        },
+        {
+          "id": 23,
+          "color": "red",
+          "bbox": [
+            966,
+            923,
+            973,
+            932
+          ],
+          "area": 51
+        },
+        {
+          "id": 24,
+          "color": "red",
+          "bbox": [
+            966,
+            937,
+            972,
+            944
+          ],
+          "area": 25
+        },
+        {
+          "id": 25,
+          "color": "red",
+          "bbox": [
+            989,
+            971,
+            1015,
+            1007
+          ],
+          "area": 247
+        },
+        {
+          "id": 26,
+          "color": "red",
+          "bbox": [
+            992,
+            932,
+            1012,
+            961
+          ],
+          "area": 370
+        },
+        {
+          "id": 27,
+          "color": "red",
+          "bbox": [
+            1032,
+            1010,
+            1039,
+            1019
+          ],
+          "area": 51
+        },
+        {
+          "id": 28,
+          "color": "red",
+          "bbox": [
+            1033,
+            998,
+            1039,
+            1005
+          ],
+          "area": 25
+        },
+        {
+          "id": 29,
+          "color": "red",
+          "bbox": [
+            1051,
+            923,
+            1060,
+            932
+          ],
+          "area": 58
+        },
+        {
+          "id": 30,
+          "color": "red",
+          "bbox": [
+            1052,
+            936,
+            1059,
+            944
+          ],
+          "area": 39
+        },
+        {
+          "id": 31,
+          "color": "red",
+          "bbox": [
+            1072,
+            970,
+            1094,
+            993
+          ],
+          "area": 149
+        },
+        {
+          "id": 32,
+          "color": "red",
+          "bbox": [
+            1075,
+            932,
+            1101,
+            961
+          ],
+          "area": 443
+        },
+        {
+          "id": 33,
+          "color": "red",
+          "bbox": [
+            1116,
+            998,
+            1123,
+            1006
+          ],
+          "area": 39
+        },
+        {
+          "id": 34,
+          "color": "red",
+          "bbox": [
+            1116,
+            1010,
+            1124,
+            1019
+          ],
+          "area": 56
+        },
+        {
+          "id": 35,
+          "color": "red",
+          "bbox": [
+            1136,
+            923,
+            1143,
+            932
+          ],
+          "area": 54
+        },
+        {
+          "id": 36,
+          "color": "red",
+          "bbox": [
+            1136,
+            936,
+            1143,
+            945
+          ],
+          "area": 42
+        },
+        {
+          "id": 37,
+          "color": "red",
+          "bbox": [
+            1157,
+            970,
+            1179,
+            993
+          ],
+          "area": 149
+        },
+        {
+          "id": 38,
+          "color": "red",
+          "bbox": [
+            1163,
+            932,
+            1182,
+            961
+          ],
+          "area": 372
+        },
+        {
+          "id": 39,
+          "color": "red",
+          "bbox": [
+            1202,
+            997,
+            1209,
+            1006
+          ],
+          "area": 42
+        },
+        {
+          "id": 40,
+          "color": "red",
+          "bbox": [
+            1202,
+            1010,
+            1209,
+            1019
+          ],
+          "area": 53
+        }
+      ],
+      "hypotheses": [
+        {
+          "rank_component_id": 13,
+          "suit_component_id": 16,
+          "rank_bbox": [
+            860,
+            997,
+            868,
+            1005
+          ],
+          "suit_bbox": [
+            900,
+            970,
+            935,
+            1006
+          ],
+          "rank": "Q",
+          "rank_confidence": 0.6018,
+          "suit": "C",
+          "suit_confidence": 0.8777,
+          "center_angle_degrees": -13.66,
+          "baseline_angle_degrees": 1.07,
+          "deskew_angle_degrees": -2.83,
+          "distance": 55.06,
+          "horizontal_gap": 32.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 0.76,
+          "eligible": false
+        },
+        {
+          "rank_component_id": 6,
+          "suit_component_id": 10,
+          "rank_bbox": [
+            778,
+            997,
+            784,
+            1005
+          ],
+          "suit_bbox": [
+            815,
+            970,
+            850,
+            1006
+          ],
+          "rank": "Q",
+          "rank_confidence": 0.7645,
+          "suit": "C",
+          "suit_confidence": 0.8777,
+          "center_angle_degrees": -14.17,
+          "baseline_angle_degrees": 1.11,
+          "deskew_angle_degrees": -11.08,
+          "distance": 53.12,
+          "horizontal_gap": 31.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 0.76,
+          "eligible": false
+        },
+        {
+          "rank_component_id": 7,
+          "suit_component_id": 10,
+          "rank_bbox": [
+            778,
+            1010,
+            784,
+            1019
+          ],
+          "suit_bbox": [
+            815,
+            970,
+            850,
+            1006
+          ],
+          "rank": "4",
+          "rank_confidence": 0.5898,
+          "suit": "C",
+          "suit_confidence": 0.8777,
+          "center_angle_degrees": -27.23,
+          "baseline_angle_degrees": -14.17,
+          "deskew_angle_degrees": -7.08,
+          "distance": 57.92,
+          "horizontal_gap": 31.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 0.76,
+          "eligible": false
+        },
+        {
+          "rank_component_id": 12,
+          "suit_component_id": 16,
+          "rank_bbox": [
+            859,
+            1008,
+            869,
+            1019
+          ],
+          "suit_bbox": [
+            900,
+            970,
+            935,
+            1006
+          ],
+          "rank": "Q",
+          "rank_confidence": 0.8276,
+          "suit": "C",
+          "suit_confidence": 0.8777,
+          "center_angle_degrees": -25.48,
+          "baseline_angle_degrees": -13.66,
+          "deskew_angle_degrees": -16.74,
+          "distance": 59.27,
+          "horizontal_gap": 31.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 0.76,
+          "eligible": false
+        },
+        {
+          "rank_component_id": 33,
+          "suit_component_id": 37,
+          "rank_bbox": [
+            1116,
+            998,
+            1123,
+            1006
+          ],
+          "suit_bbox": [
+            1157,
+            970,
+            1179,
+            993
+          ],
+          "rank": "6",
+          "rank_confidence": 0.6009,
+          "suit": "D",
+          "suit_confidence": 0.6283,
+          "center_angle_degrees": -22.91,
+          "baseline_angle_degrees": -15.0,
+          "deskew_angle_degrees": -26.91,
+          "distance": 52.65,
+          "horizontal_gap": 34.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 0.76,
+          "eligible": false
+        },
+        {
+          "rank_component_id": 28,
+          "suit_component_id": 31,
+          "rank_bbox": [
+            1033,
+            998,
+            1039,
+            1005
+          ],
+          "suit_bbox": [
+            1072,
+            970,
+            1094,
+            993
+          ],
+          "rank": "Q",
+          "rank_confidence": 0.7289,
+          "suit": "D",
+          "suit_confidence": 0.6548,
+          "center_angle_degrees": -23.05,
+          "baseline_angle_degrees": -14.32,
+          "deskew_angle_degrees": -31.05,
+          "distance": 51.08,
+          "horizontal_gap": 33.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 0.8,
+          "eligible": false
+        },
+        {
+          "rank_component_id": 16,
+          "suit_component_id": 18,
+          "rank_bbox": [
+            900,
+            970,
+            935,
+            1006
+          ],
+          "suit_bbox": [
+            946,
+            997,
+            954,
+            1006
+          ],
+          "rank": "8",
+          "rank_confidence": 0.6667,
+          "suit": "S",
+          "suit_confidence": 0.6233,
+          "center_angle_degrees": 22.56,
+          "baseline_angle_degrees": 0.0,
+          "deskew_angle_degrees": 19.28,
+          "distance": 35.19,
+          "horizontal_gap": 11.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 0.976,
+          "eligible": false
+        },
+        {
+          "rank_component_id": 26,
+          "suit_component_id": 30,
+          "rank_bbox": [
+            992,
+            932,
+            1012,
+            961
+          ],
+          "suit_bbox": [
+            1052,
+            936,
+            1059,
+            944
+          ],
+          "rank": "9",
+          "rank_confidence": 0.9314,
+          "suit": "H",
+          "suit_confidence": 0.8041,
+          "center_angle_degrees": -6.93,
+          "baseline_angle_degrees": -17.63,
+          "deskew_angle_degrees": -3.46,
+          "distance": 53.89,
+          "horizontal_gap": 40.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 0.8,
+          "eligible": true
+        },
+        {
+          "rank_component_id": 3,
+          "suit_component_id": 6,
+          "rank_bbox": [
+            733,
+            972,
+            761,
+            1006
+          ],
+          "suit_bbox": [
+            778,
+            997,
+            784,
+            1005
+          ],
+          "rank": "Q",
+          "rank_confidence": 0.7006,
+          "suit": "S",
+          "suit_confidence": 0.7508,
+          "center_angle_degrees": 19.44,
+          "baseline_angle_degrees": -1.68,
+          "deskew_angle_degrees": 0.0,
+          "distance": 36.06,
+          "horizontal_gap": 17.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 1.0,
+          "eligible": true
+        },
+        {
+          "rank_component_id": 32,
+          "suit_component_id": 36,
+          "rank_bbox": [
+            1075,
+            932,
+            1101,
+            961
+          ],
+          "suit_bbox": [
+            1136,
+            936,
+            1143,
+            945
+          ],
+          "rank": "K",
+          "rank_confidence": 1.0,
+          "suit": "H",
+          "suit_confidence": 0.7542,
+          "center_angle_degrees": -6.65,
+          "baseline_angle_degrees": -17.26,
+          "deskew_angle_degrees": -2.65,
+          "distance": 51.85,
+          "horizontal_gap": 35.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 0.76,
+          "eligible": true
+        },
+        {
+          "rank_component_id": 11,
+          "suit_component_id": 15,
+          "rank_bbox": [
+            818,
+            931,
+            847,
+            963
+          ],
+          "suit_bbox": [
+            881,
+            936,
+            889,
+            945
+          ],
+          "rank": "Q",
+          "rank_confidence": 1.0,
+          "suit": "S",
+          "suit_confidence": 0.6921,
+          "center_angle_degrees": -7.06,
+          "baseline_angle_degrees": -18.92,
+          "deskew_angle_degrees": -9.46,
+          "distance": 52.9,
+          "horizontal_gap": 34.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 0.76,
+          "eligible": true
+        },
+        {
+          "rank_component_id": 10,
+          "suit_component_id": 13,
+          "rank_bbox": [
+            815,
+            970,
+            850,
+            1006
+          ],
+          "suit_bbox": [
+            860,
+            997,
+            868,
+            1005
+          ],
+          "rank": "8",
+          "rank_confidence": 0.6667,
+          "suit": "S",
+          "suit_confidence": 0.5623,
+          "center_angle_degrees": 22.43,
+          "baseline_angle_degrees": -1.82,
+          "deskew_angle_degrees": 15.21,
+          "distance": 34.08,
+          "horizontal_gap": 10.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 0.968,
+          "eligible": false
+        },
+        {
+          "rank_component_id": 25,
+          "suit_component_id": 28,
+          "rank_bbox": [
+            989,
+            971,
+            1015,
+            1007
+          ],
+          "suit_bbox": [
+            1033,
+            998,
+            1039,
+            1005
+          ],
+          "rank": "Q",
+          "rank_confidence": 0.5945,
+          "suit": "D",
+          "suit_confidence": 0.7896,
+          "center_angle_degrees": 20.19,
+          "baseline_angle_degrees": -3.37,
+          "deskew_angle_degrees": -1.68,
+          "distance": 36.22,
+          "horizontal_gap": 18.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 1.0,
+          "eligible": true
+        },
+        {
+          "rank_component_id": 34,
+          "suit_component_id": 37,
+          "rank_bbox": [
+            1116,
+            1010,
+            1124,
+            1019
+          ],
+          "suit_bbox": [
+            1157,
+            970,
+            1179,
+            993
+          ],
+          "rank": "5",
+          "rank_confidence": 0.5868,
+          "suit": "D",
+          "suit_confidence": 0.6987,
+          "center_angle_degrees": -34.51,
+          "baseline_angle_degrees": -28.44,
+          "deskew_angle_degrees": -34.51,
+          "distance": 58.25,
+          "horizontal_gap": 33.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 0.8,
+          "eligible": false
+        },
+        {
+          "rank_component_id": 27,
+          "suit_component_id": 31,
+          "rank_bbox": [
+            1032,
+            1010,
+            1039,
+            1019
+          ],
+          "suit_bbox": [
+            1072,
+            970,
+            1094,
+            993
+          ],
+          "rank": "6",
+          "rank_confidence": 0.7386,
+          "suit": "D",
+          "suit_confidence": 0.6966,
+          "center_angle_degrees": -34.79,
+          "baseline_angle_degrees": -28.69,
+          "deskew_angle_degrees": -21.39,
+          "distance": 57.84,
+          "horizontal_gap": 33.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 0.8,
+          "eligible": false
+        },
+        {
+          "rank_component_id": 26,
+          "suit_component_id": 29,
+          "rank_bbox": [
+            992,
+            932,
+            1012,
+            961
+          ],
+          "suit_bbox": [
+            1051,
+            923,
+            1060,
+            932
+          ],
+          "rank": "9",
+          "rank_confidence": 0.9109,
+          "suit": "D",
+          "suit_confidence": 0.7193,
+          "center_angle_degrees": -19.55,
+          "baseline_angle_degrees": -28.46,
+          "deskew_angle_degrees": -18.23,
+          "distance": 56.77,
+          "horizontal_gap": 39.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 0.8,
+          "eligible": true
+        },
+        {
+          "rank_component_id": 32,
+          "suit_component_id": 35,
+          "rank_bbox": [
+            1075,
+            932,
+            1101,
+            961
+          ],
+          "suit_bbox": [
+            1136,
+            923,
+            1143,
+            932
+          ],
+          "rank": "K",
+          "rank_confidence": 0.9974,
+          "suit": "D",
+          "suit_confidence": 0.7044,
+          "center_angle_degrees": -20.25,
+          "baseline_angle_degrees": -29.38,
+          "deskew_angle_degrees": -18.69,
+          "distance": 54.89,
+          "horizontal_gap": 35.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 0.76,
+          "eligible": true
+        },
+        {
+          "rank_component_id": 11,
+          "suit_component_id": 14,
+          "rank_bbox": [
+            818,
+            931,
+            847,
+            963
+          ],
+          "suit_bbox": [
+            881,
+            923,
+            888,
+            932
+          ],
+          "rank": "Q",
+          "rank_confidence": 1.0,
+          "suit": "C",
+          "suit_confidence": 0.4139,
+          "center_angle_degrees": -20.56,
+          "baseline_angle_degrees": -30.8,
+          "deskew_angle_degrees": -4.0,
+          "distance": 55.54,
+          "horizontal_gap": 34.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 0.76,
+          "eligible": false
+        },
+        {
+          "rank_component_id": 37,
+          "suit_component_id": 39,
+          "rank_bbox": [
+            1157,
+            970,
+            1179,
+            993
+          ],
+          "suit_bbox": [
+            1202,
+            997,
+            1209,
+            1006
+          ],
+          "rank": "8",
+          "rank_confidence": 0.6372,
+          "suit": "D",
+          "suit_confidence": 0.5342,
+          "center_angle_degrees": 28.07,
+          "baseline_angle_degrees": 19.12,
+          "deskew_angle_degrees": 0.0,
+          "distance": 42.5,
+          "horizontal_gap": 23.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 0.984,
+          "eligible": true
+        },
+        {
+          "rank_component_id": 25,
+          "suit_component_id": 27,
+          "rank_bbox": [
+            989,
+            971,
+            1015,
+            1007
+          ],
+          "suit_bbox": [
+            1032,
+            1010,
+            1039,
+            1019
+          ],
+          "rank": "Q",
+          "rank_confidence": 0.6793,
+          "suit": "D",
+          "suit_confidence": 0.6793,
+          "center_angle_degrees": 37.28,
+          "baseline_angle_degrees": 19.71,
+          "deskew_angle_degrees": 41.28,
+          "distance": 42.1,
+          "horizontal_gap": 17.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 1.0,
+          "eligible": true
+        },
+        {
+          "rank_component_id": 16,
+          "suit_component_id": 19,
+          "rank_bbox": [
+            900,
+            970,
+            935,
+            1006
+          ],
+          "suit_bbox": [
+            947,
+            1010,
+            954,
+            1019
+          ],
+          "rank": "8",
+          "rank_confidence": 0.6667,
+          "suit": "C",
+          "suit_confidence": 0.4062,
+          "center_angle_degrees": 38.77,
+          "baseline_angle_degrees": 21.5,
+          "deskew_angle_degrees": 23.38,
+          "distance": 42.32,
+          "horizontal_gap": 12.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 0.992,
+          "eligible": false
+        },
+        {
+          "rank_component_id": 3,
+          "suit_component_id": 7,
+          "rank_bbox": [
+            733,
+            972,
+            761,
+            1006
+          ],
+          "suit_bbox": [
+            778,
+            1010,
+            784,
+            1019
+          ],
+          "rank": "Q",
+          "rank_confidence": 0.7006,
+          "suit": "C",
+          "suit_confidence": 0.4917,
+          "center_angle_degrees": 36.87,
+          "baseline_angle_degrees": 20.92,
+          "deskew_angle_degrees": 0.0,
+          "distance": 42.5,
+          "horizontal_gap": 17.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 1.0,
+          "eligible": false
+        },
+        {
+          "rank_component_id": 31,
+          "suit_component_id": 33,
+          "rank_bbox": [
+            1072,
+            970,
+            1094,
+            993
+          ],
+          "suit_bbox": [
+            1116,
+            998,
+            1123,
+            1006
+          ],
+          "rank": "Q",
+          "rank_confidence": 0.7185,
+          "suit": "D",
+          "suit_confidence": 0.7222,
+          "center_angle_degrees": 29.32,
+          "baseline_angle_degrees": 19.6,
+          "deskew_angle_degrees": 29.32,
+          "distance": 41.86,
+          "horizontal_gap": 22.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 0.976,
+          "eligible": true
+        },
+        {
+          "rank_component_id": 10,
+          "suit_component_id": 12,
+          "rank_bbox": [
+            815,
+            970,
+            850,
+            1006
+          ],
+          "suit_bbox": [
+            859,
+            1008,
+            869,
+            1019
+          ],
+          "rank": "8",
+          "rank_confidence": 0.6667,
+          "suit": "S",
+          "suit_confidence": 0.5488,
+          "center_angle_degrees": 38.99,
+          "baseline_angle_degrees": 22.43,
+          "deskew_angle_degrees": 23.5,
+          "distance": 40.53,
+          "horizontal_gap": 9.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 0.992,
+          "eligible": false
+        },
+        {
+          "rank_component_id": 37,
+          "suit_component_id": 40,
+          "rank_bbox": [
+            1157,
+            970,
+            1179,
+            993
+          ],
+          "suit_bbox": [
+            1202,
+            1010,
+            1209,
+            1019
+          ],
+          "rank": "Q",
+          "rank_confidence": 0.7366,
+          "suit": "D",
+          "suit_confidence": 0.725,
+          "center_angle_degrees": 41.35,
+          "baseline_angle_degrees": 34.73,
+          "deskew_angle_degrees": 38.04,
+          "distance": 49.95,
+          "horizontal_gap": 23.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 1.0,
+          "eligible": true
+        },
+        {
+          "rank_component_id": 31,
+          "suit_component_id": 34,
+          "rank_bbox": [
+            1072,
+            970,
+            1094,
+            993
+          ],
+          "suit_bbox": [
+            1116,
+            1010,
+            1124,
+            1019
+          ],
+          "rank": "Q",
+          "rank_confidence": 0.7366,
+          "suit": "D",
+          "suit_confidence": 0.7758,
+          "center_angle_degrees": 41.73,
+          "baseline_angle_degrees": 35.1,
+          "deskew_angle_degrees": 35.1,
+          "distance": 49.58,
+          "horizontal_gap": 22.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 1.0,
+          "eligible": true
+        },
+        {
+          "rank_component_id": 36,
+          "suit_component_id": 38,
+          "rank_bbox": [
+            1136,
+            936,
+            1143,
+            945
+          ],
+          "suit_bbox": [
+            1163,
+            932,
+            1182,
+            961
+          ],
+          "rank": "9",
+          "rank_confidence": 0.6313,
+          "suit": "D",
+          "suit_confidence": 0.6325,
+          "center_angle_degrees": 10.3,
+          "baseline_angle_degrees": 25.87,
+          "deskew_angle_degrees": 14.09,
+          "distance": 33.54,
+          "horizontal_gap": 20.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 1.0,
+          "eligible": false
+        },
+        {
+          "rank_component_id": 24,
+          "suit_component_id": 26,
+          "rank_bbox": [
+            966,
+            937,
+            972,
+            944
+          ],
+          "suit_bbox": [
+            992,
+            932,
+            1012,
+            961
+          ],
+          "rank": "Q",
+          "rank_confidence": 0.66,
+          "suit": "D",
+          "suit_confidence": 0.6576,
+          "center_angle_degrees": 10.3,
+          "baseline_angle_degrees": 27.26,
+          "deskew_angle_degrees": 5.15,
+          "distance": 33.54,
+          "horizontal_gap": 20.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 1.0,
+          "eligible": false
+        },
+        {
+          "rank_component_id": 30,
+          "suit_component_id": 32,
+          "rank_bbox": [
+            1052,
+            936,
+            1059,
+            944
+          ],
+          "suit_bbox": [
+            1075,
+            932,
+            1101,
+            961
+          ],
+          "rank": "Q",
+          "rank_confidence": 0.614,
+          "suit": "D",
+          "suit_confidence": 0.5016,
+          "center_angle_degrees": 11.31,
+          "baseline_angle_degrees": 27.61,
+          "deskew_angle_degrees": 23.46,
+          "distance": 33.14,
+          "horizontal_gap": 16.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 1.0,
+          "eligible": false
+        },
+        {
+          "rank_component_id": 31,
+          "suit_component_id": 36,
+          "rank_bbox": [
+            1072,
+            970,
+            1094,
+            993
+          ],
+          "suit_bbox": [
+            1136,
+            936,
+            1143,
+            945
+          ],
+          "rank": "Q",
+          "rank_confidence": 0.7312,
+          "suit": "H",
+          "suit_confidence": 0.7976,
+          "center_angle_degrees": -35.97,
+          "baseline_angle_degrees": -40.35,
+          "deskew_angle_degrees": -13.98,
+          "distance": 69.81,
+          "horizontal_gap": 42.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 0.8,
+          "eligible": true
+        },
+        {
+          "rank_component_id": 9,
+          "suit_component_id": 11,
+          "rank_bbox": [
+            797,
+            936,
+            805,
+            944
+          ],
+          "suit_bbox": [
+            818,
+            931,
+            847,
+            963
+          ],
+          "rank": "6",
+          "rank_confidence": 0.6185,
+          "suit": "S",
+          "suit_confidence": 0.6146,
+          "center_angle_degrees": 12.53,
+          "baseline_angle_degrees": 31.1,
+          "deskew_angle_degrees": 2.26,
+          "distance": 32.27,
+          "horizontal_gap": 13.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 1.0,
+          "eligible": false
+        },
+        {
+          "rank_component_id": 35,
+          "suit_component_id": 38,
+          "rank_bbox": [
+            1136,
+            923,
+            1143,
+            932
+          ],
+          "suit_bbox": [
+            1163,
+            932,
+            1182,
+            961
+          ],
+          "rank": "J",
+          "rank_confidence": 0.7998,
+          "suit": "D",
+          "suit_confidence": 0.6363,
+          "center_angle_degrees": 29.93,
+          "baseline_angle_degrees": 41.31,
+          "deskew_angle_degrees": 10.97,
+          "distance": 38.08,
+          "horizontal_gap": 20.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 1.0,
+          "eligible": false
+        },
+        {
+          "rank_component_id": 29,
+          "suit_component_id": 32,
+          "rank_bbox": [
+            1051,
+            923,
+            1060,
+            932
+          ],
+          "suit_bbox": [
+            1075,
+            932,
+            1101,
+            961
+          ],
+          "rank": "K",
+          "rank_confidence": 0.9259,
+          "suit": "D",
+          "suit_confidence": 0.5489,
+          "center_angle_degrees": 30.31,
+          "baseline_angle_degrees": 41.74,
+          "deskew_angle_degrees": 20.87,
+          "distance": 37.65,
+          "horizontal_gap": 15.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 1.0,
+          "eligible": false
+        },
+        {
+          "rank_component_id": 23,
+          "suit_component_id": 26,
+          "rank_bbox": [
+            966,
+            923,
+            973,
+            932
+          ],
+          "suit_bbox": [
+            992,
+            932,
+            1012,
+            961
+          ],
+          "rank": "9",
+          "rank_confidence": 0.8562,
+          "suit": "D",
+          "suit_confidence": 0.6576,
+          "center_angle_degrees": 30.31,
+          "baseline_angle_degrees": 41.74,
+          "deskew_angle_degrees": 0.0,
+          "distance": 37.65,
+          "horizontal_gap": 19.0,
+          "layout": "horizontal",
+          "paper_bridge_ratio": 1.0,
+          "eligible": false
+        }
+      ],
+      "candidates": [
+        {
+          "rank": "K",
+          "suit": "H",
+          "confidence": 0.8684,
+          "rank_confidence": 1.0,
+          "suit_confidence": 0.7542,
+          "rank_bbox": [
+            1075,
+            932,
+            1101,
+            961
+          ],
+          "suit_bbox": [
+            1136,
+            936,
+            1143,
+            945
+          ],
+          "bbox": [
+            1070,
+            924,
+            1155,
+            1043
+          ],
+          "index_bbox": [
+            1068,
+            916,
+            1149,
+            971
+          ],
+          "index_quad": [
+            [
+              1068,
+              926
+            ],
+            [
+              1144,
+              917
+            ],
+            [
+              1150,
+              962
+            ],
+            [
+              1074,
+              971
+            ]
+          ],
+          "card_quad": [
+            [
+              1071,
+              928
+            ],
+            [
+              1150,
+              925
+            ],
+            [
+              1155,
+              1039
+            ],
+            [
+              1076,
+              1043
+            ]
+          ],
+          "angle_degrees": -17.26,
+          "center_angle_degrees": -6.65,
+          "baseline_dy": -16.0,
+          "deskew_angle_degrees": -2.65,
+          "index_distance": 51.85,
+          "horizontal_gap": 35.0,
+          "status": "duplicate_full_card",
+          "pair_score": 0.8908
+        },
+        {
+          "rank": "9",
+          "suit": "H",
+          "confidence": 0.8654,
+          "rank_confidence": 0.9314,
+          "suit_confidence": 0.8041,
+          "rank_bbox": [
+            992,
+            932,
+            1012,
+            961
+          ],
+          "suit_bbox": [
+            1052,
+            936,
+            1059,
+            944
+          ],
+          "bbox": [
+            987,
+            923,
+            1072,
+            1041
+          ],
+          "index_bbox": [
+            985,
+            916,
+            1065,
+            971
+          ],
+          "index_quad": [
+            [
+              985,
+              925
+            ],
+            [
+              1060,
+              916
+            ],
+            [
+              1066,
+              962
+            ],
+            [
+              991,
+              971
+            ]
+          ],
+          "card_quad": [
+            [
+              988,
+              928
+            ],
+            [
+              1066,
+              924
+            ],
+            [
+              1073,
+              1037
+            ],
+            [
+              995,
+              1041
+            ]
+          ],
+          "angle_degrees": -17.63,
+          "center_angle_degrees": -6.93,
+          "baseline_dy": -17.0,
+          "deskew_angle_degrees": -3.46,
+          "index_distance": 53.89,
+          "horizontal_gap": 40.0,
+          "status": "duplicate_full_card",
+          "pair_score": 0.8719
+        },
+        {
+          "rank": "Q",
+          "suit": "S",
+          "confidence": 0.8319,
+          "rank_confidence": 1.0,
+          "suit_confidence": 0.6921,
+          "rank_bbox": [
+            818,
+            931,
+            847,
+            963
+          ],
+          "suit_bbox": [
+            881,
+            936,
+            889,
+            945
+          ],
+          "bbox": [
+            813,
+            914,
+            911,
+            1041
+          ],
+          "index_bbox": [
+            811,
+            914,
+            895,
+            973
+          ],
+          "index_quad": [
+            [
+              811,
+              925
+            ],
+            [
+              890,
+              915
+            ],
+            [
+              896,
+              964
+            ],
+            [
+              817,
+              974
+            ]
+          ],
+          "card_quad": [
+            [
+              813,
+              928
+            ],
+            [
+              892,
+              915
+            ],
+            [
+              911,
+              1029
+            ],
+            [
+              832,
+              1042
+            ]
+          ],
+          "angle_degrees": -18.92,
+          "center_angle_degrees": -7.06,
+          "baseline_dy": -18.0,
+          "deskew_angle_degrees": -9.46,
+          "index_distance": 52.9,
+          "horizontal_gap": 34.0,
+          "status": "duplicate_full_card",
+          "pair_score": 0.857
+        },
+        {
+          "rank": "Q",
+          "suit": "S",
+          "confidence": 0.7253,
+          "rank_confidence": 0.7006,
+          "suit_confidence": 0.7508,
+          "rank_bbox": [
+            733,
+            972,
+            761,
+            1006
+          ],
+          "suit_bbox": [
+            778,
+            997,
+            784,
+            1005
+          ],
+          "bbox": [
+            729,
+            968,
+            792,
+            1059
+          ],
+          "index_bbox": [
+            721,
+            958,
+            796,
+            1027
+          ],
+          "index_quad": [
+            [
+              739,
+              958
+            ],
+            [
+              796,
+              979
+            ],
+            [
+              779,
+              1028
+            ],
+            [
+              721,
+              1008
+            ]
+          ],
+          "card_quad": [
+            [
+              729,
+              968
+            ],
+            [
+              792,
+              968
+            ],
+            [
+              792,
+              1059
+            ],
+            [
+              729,
+              1059
+            ]
+          ],
+          "angle_degrees": -1.68,
+          "center_angle_degrees": 19.44,
+          "baseline_dy": -1.0,
+          "deskew_angle_degrees": 0.0,
+          "index_distance": 36.06,
+          "horizontal_gap": 17.0,
+          "status": "duplicate_full_card",
+          "pair_score": 0.7118
+        },
+        {
+          "rank": "Q",
+          "suit": "D",
+          "confidence": 0.7559,
+          "rank_confidence": 0.7366,
+          "suit_confidence": 0.7758,
+          "rank_bbox": [
+            1072,
+            970,
+            1094,
+            993
+          ],
+          "suit_bbox": [
+            1116,
+            1010,
+            1124,
+            1019
+          ],
+          "bbox": [
+            1002,
+            964,
+            1138,
+            1079
+          ],
+          "index_bbox": [
+            1058,
+            957,
+            1138,
+            1034
+          ],
+          "index_quad": [
+            [
+              1085,
+              957
+            ],
+            [
+              1139,
+              1005
+            ],
+            [
+              1113,
+              1034
+            ],
+            [
+              1059,
+              986
+            ]
+          ],
+          "card_quad": [
+            [
+              1071,
+              964
+            ],
+            [
+              1139,
+              1012
+            ],
+            [
+              1070,
+              1079
+            ],
+            [
+              1002,
+              1063
+            ]
+          ],
+          "angle_degrees": 35.1,
+          "center_angle_degrees": 41.73,
+          "baseline_dy": 26.0,
+          "deskew_angle_degrees": 35.1,
+          "index_distance": 49.58,
+          "horizontal_gap": 22.0,
+          "status": "duplicate_full_card",
+          "pair_score": 0.7072
+        },
+        {
+          "rank": "Q",
+          "suit": "D",
+          "confidence": 0.7308,
+          "rank_confidence": 0.7366,
+          "suit_confidence": 0.725,
+          "rank_bbox": [
+            1157,
+            970,
+            1179,
+            993
+          ],
+          "suit_bbox": [
+            1202,
+            1010,
+            1209,
+            1019
+          ],
+          "bbox": [
+            1082,
+            964,
+            1221,
+            1079
+          ],
+          "index_bbox": [
+            1144,
+            957,
+            1223,
+            1033
+          ],
+          "index_quad": [
+            [
+              1169,
+              957
+            ],
+            [
+              1224,
+              1005
+            ],
+            [
+              1198,
+              1034
+            ],
+            [
+              1144,
+              986
+            ]
+          ],
+          "card_quad": [
+            [
+              1156,
+              964
+            ],
+            [
+              1222,
+              1016
+            ],
+            [
+              1148,
+              1079
+            ],
+            [
+              1082,
+              1059
+            ]
+          ],
+          "angle_degrees": 34.73,
+          "center_angle_degrees": 41.35,
+          "baseline_dy": 26.0,
+          "deskew_angle_degrees": 38.04,
+          "index_distance": 49.95,
+          "horizontal_gap": 23.0,
+          "status": "duplicate_full_card",
+          "pair_score": 0.6825
+        }
+      ],
+      "added_to_overlay": 0,
+      "replaced_weaker_or_mismatched": 0,
+      "duplicates_suppressed": 6
+    },
+    "table_index": {
+      "enabled": true,
+      "zone": "table",
+      "search_region": [
+        422,
+        270,
+        1498,
+        756
+      ],
+      "index_edge_validation_enabled": true,
+      "index_edge_background": "dark_canvas",
+      "green_background_coverage": 0.0009,
+      "dark_background_coverage": 0.9989,
+      "index_edge_pairs_tested": 0,
+      "index_edge_pairs_rejected": 0,
+      "index_edge_fallbacks": 0,
+      "search_region_pixels": 522936,
+      "components": 0,
+      "rank_role_components": 0,
+      "suit_role_components": 0,
+      "dual_role_components": 0,
+      "geometric_hypotheses": 0,
+      "deskewed_pairs": 0,
+      "rotation_retries": 0,
+      "classification_ms": 0.01,
+      "pair_candidates": 0,
+      "selected_pairs": 0,
+      "matching_strategy": "maximum_weight_conflict_free",
+      "accepted": 0,
+      "expected_hand_cards": 0,
+      "missing_hand_cards": 0,
+      "hand_complete": false,
+      "rejected": 0,
+      "components_debug": [],
+      "hypotheses": [],
+      "candidates": [],
+      "added_to_overlay": 0,
+      "replaced_full_card": 0,
+      "duplicates_suppressed": 0,
+      "identity_deduplication": "rank_suit"
+    },
+    "detections": 6,
+    "zones": {
+      "hand": 6,
+      "table": 0,
+      "unknown": 0
+    },
+    "pipeline": {
+      "mode": "contour_tracking",
+      "capture_fps": 47.46,
+      "tracking_fps": 51.53,
+      "full_recognition_fps": 1.34,
+      "recognition_fps": 1.34,
+      "last_full_recognition_ms": 691.84,
+      "last_full_recognition_sequence": 140,
+      "recognition_busy": true,
+      "recognition_queue_depth": 0,
+      "tracking_ms": 7.944,
+      "workers_per_stage": 1,
+      "recognition_workers": 4,
+      "queue_depths": {
+        "capture": 0,
+        "recognition": 0
+      },
+      "queue_drops": {
+        "capture": 0,
+        "prepare": 0,
+        "geometry": 0,
+        "recognition": 0
+      },
+      "frame_sequence": 170,
+      "pipeline_latency_ms": 8.2
+    },
+    "tracking": {
+      "tracked_cards": 6,
+      "lost_cards": 0,
+      "scene_changed": false,
+      "scene_change_ratio": 0.0
+    }
+  },
+  "saved_images": [
+    "screen.png",
+    "game_ui_prompt_roi.png",
+    "candidates.png",
+    "mask_otsu.png",
+    "mask_threshold_150.png",
+    "mask_threshold_185.png",
+    "mask_threshold_215.png",
+    "mask_edges.png",
+    "working_frame.png",
+    "mask_trump_durak_click_roi.png",
+    "mask_trump_durak_click_paper.png",
+    "mask_trump_durak_click_red_ink.png",
+    "mask_trump_durak_click_black_ink.png",
+    "mask_trump_durak_click_partial_suit_region.png",
+    "mask_trump_durak_click_partial_suit_mask.png",
+    "mask_fan_paper.png",
+    "mask_fan_paper_raw.png",
+    "mask_fan_green_table.png",
+    "mask_fan_dark_background.png",
+    "mask_fan_edge_background.png",
+    "mask_fan_red_ink.png",
+    "mask_fan_black_ink.png",
+    "mask_fan_components.png",
+    "mask_table_index_paper.png",
+    "mask_table_index_paper_raw.png",
+    "mask_table_index_green_table.png",
+    "mask_table_index_dark_background.png",
+    "mask_table_index_edge_background.png",
+    "mask_table_index_red_ink.png",
+    "mask_table_index_black_ink.png",
+    "mask_table_index_components.png",
+    "candidate_01_otsu.png",
+    "warped_candidate_01.png",
+    "candidate_02_otsu.png",
+    "warped_candidate_02.png",
+    "candidate_03_otsu.png",
+    "warped_candidate_03.png",
+    "candidate_04_otsu.png",
+    "warped_candidate_04.png",
+    "candidate_05_otsu.png",
+    "warped_candidate_05.png",
+    "candidate_06_otsu.png",
+    "warped_candidate_06.png",
+    "candidate_07_threshold_150.png",
+    "warped_candidate_07.png",
+    "candidate_08_threshold_150.png",
+    "warped_candidate_08.png",
+    "candidate_09_threshold_150.png",
+    "warped_candidate_09.png",
+    "candidate_10_threshold_150.png",
+    "warped_candidate_10.png",
+    "candidate_11_edges.png",
+    "warped_candidate_11.png",
+    "candidate_12_edges.png",
+    "warped_candidate_12.png",
+    "candidate_13_edges.png",
+    "warped_candidate_13.png",
+    "candidate_14_edges.png",
+    "warped_candidate_14.png",
+    "candidate_15_threshold_150.png",
+    "warped_candidate_15.png",
+    "candidate_16_threshold_150.png",
+    "warped_candidate_16.png",
+    "candidate_17_threshold_185.png",
+    "warped_candidate_17.png",
+    "candidate_18_threshold_185.png",
+    "warped_candidate_18.png",
+    "candidate_19_threshold_185.png",
+    "warped_candidate_19.png",
+    "candidate_20_threshold_185.png",
+    "warped_candidate_20.png",
+    "candidate_21_edges.png",
+    "warped_candidate_21.png",
+    "candidate_22_edges.png",
+    "warped_candidate_22.png",
+    "candidate_23_threshold_185.png",
+    "warped_candidate_23.png",
+    "candidate_24_threshold_185.png",
+    "warped_candidate_24.png",
+    "candidate_25_edges.png",
+    "warped_candidate_25.png",
+    "candidate_26_fan-index.png",
+    "fan_26_rank.png",
+    "fan_26_suit.png",
+    "candidate_27_fan-index.png",
+    "fan_27_rank.png",
+    "fan_27_suit.png",
+    "candidate_28_fan-index.png",
+    "fan_28_rank.png",
+    "fan_28_suit.png",
+    "candidate_29_fan-index.png",
+    "fan_29_rank.png",
+    "fan_29_suit.png",
+    "candidate_30_fan-index.png",
+    "fan_30_rank.png",
+    "fan_30_suit.png",
+    "candidate_31_fan-index.png",
+    "fan_31_rank.png",
+    "fan_31_suit.png"
+  ]
+}
