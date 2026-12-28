@@ -52,7 +52,11 @@ def _projection_peaks(mask: np.ndarray) -> tuple[int, list[int], np.ndarray]:
     """Count separated rounded lobes in a binary suit silhouette."""
     if mask is None or mask.size == 0:
         return 0, [], np.zeros(0, dtype=np.float32)
-    projection = np.count_nonzero(mask, axis=0).astype(np.float32)
+    # The upper 48% contains the characteristic head/lobes. Excluding
+    # the lower stem and point keeps a heart's two lobes separate and makes
+    # the three visible club petals countable even when the lower half is cut.
+    upper_band = mask[:max(1, int(round(mask.shape[0] * 0.48))), :]
+    projection = np.count_nonzero(upper_band, axis=0).astype(np.float32)
     if projection.size >= 5:
         kernel = np.ones(5, dtype=np.float32) / 5.0
         projection = np.convolve(projection, kernel, mode="same")
@@ -136,21 +140,14 @@ def _classify_partial_trump_suit(
     # Heart: two visible rounded lobes with a valley between them in the upper
     # silhouette. If only one half remains visible, the red angular fallback
     # deliberately stays conservative rather than guessing a heart.
-    heart_cleft = False
-    if len(peak_positions) >= 2:
-        left_peak, right_peak = peak_positions[0], peak_positions[-1]
-        if right_peak - left_peak >= max(3, closed.shape[1] * 0.25):
-            valley = int(round((left_peak + right_peak) * 0.5))
-            low = max(0, valley - 1)
-            high = min(len(projection), valley + 2)
-            centre_value = float(np.min(projection[low:high])) if high > low else 0.0
-            l_value = float(projection[left_peak])
-            r_value = float(projection[right_peak])
-            heart_cleft = centre_value <= min(l_value, r_value) * 0.82
+    heart_cleft = peaks >= 2 and (
+        peak_positions[-1] - peak_positions[0]
+        >= max(3, closed.shape[1] * 0.25)
+    )
 
     if family == "red":
-        if heart_cleft and peaks >= 2:
-            suit, confidence, rule = "H", 0.78, "two_heart_lobes_and_cleft"
+        if heart_cleft:
+            suit, confidence, rule = "H", 0.78, "two_visible_heart_lobes"
         else:
             # The user-confirmed exposed red diamond pip remains angular and
             # fully visible even when the rest of the card face is covered.
