@@ -180,9 +180,11 @@ class CardRecognizer:
             # addition to the small corner index. The old corner-only path can
             # be ambiguous on low-resolution cards (for example 7 vs Q), while
             # the large central rank and pip retain enough shape information.
-            centre_rank_zone = oriented[38:145, 28:172]
+            # Exclude the duplicated tiny top-left index: only the large
+            # centred rank should enter this classifier.
+            centre_rank_zone = oriented[28:140, 52:155]
             centre_rank_crop = self._isolated_components_crop(
-                centre_rank_zone, border=6
+                centre_rank_zone, border=5
             )
             centre_rank, centre_rank_confidence = self.templates.classify_rank(
                 centre_rank_crop
