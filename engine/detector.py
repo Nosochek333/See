@@ -91,6 +91,11 @@ def _classify_partial_trump_suit(
     """
     if suit_mask is None or suit_mask.size == 0:
         return None, 0.0, {"reason": "empty_suit_crop"}
+    if min(suit_mask.shape[:2]) < 4:
+        return None, 0.0, {
+            "reason": "suit_crop_too_thin",
+            "crop_shape": list(suit_mask.shape[:2]),
+        }
     binary = (suit_mask > 0).astype(np.uint8) * 255
     count, labels, stats, _centres = cv2.connectedComponentsWithStats(binary, 8)
     clean = np.zeros_like(binary)
@@ -1047,7 +1052,7 @@ class ScreenCardDetector:
 
         # The old left-edge crop is opt-in. With it disabled, only the user's
         # configured rectangle is ever analysed.
-        if legacy_fallback_enabled and paper_ratio < 0.12:
+        if legacy_fallback_enabled and paper_ratio < 0.20:
             legacy = extract_roi(LEGACY_DURAK_CLICK_TRUMP_ROI)
             legacy_crop = legacy[4]
             legacy_hsv = cv2.cvtColor(legacy_crop, cv2.COLOR_BGR2HSV)
