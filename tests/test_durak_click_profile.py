@@ -173,7 +173,7 @@ class DurakClickProfileTests(unittest.TestCase):
         diagnostics, _debug = detector._detect_durak_click_exposed_trump(frame)
         self.assertEqual(
             diagnostics["search_region"],
-            [58, 125, 410, 218],
+            [58, 156, 410, 624],
         )
         self.assertEqual(
             diagnostics["search_roi_normalized"],
