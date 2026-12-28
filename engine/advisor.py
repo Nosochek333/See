@@ -244,12 +244,9 @@ def extract_vision_observation(result, templates=None) -> VisionObservation:
     elif not observation.trump_rank:
         observation.warnings.append("Масть козыря распознана, но достоинство ещё нужно подтвердить.")
 
-    if templates is not None:
-        count, confidence = detect_opponent_card_count(frame, templates)
-        observation.opponent_count = count
-        observation.opponent_count_confidence = confidence
-    if observation.opponent_count is None:
-        observation.warnings.append("Число карт соперника не распознано автоматически.")
+    # Opponent hand-size OCR is intentionally disabled for the current
+    # workflow. The engine starts with the standard six-card hand and then
+    # updates its estimate from observed plays and confirmed round events.
     if not observation.hand:
         observation.warnings.append("Карты руки пока не распознаны.")
     elif len(observation.hand) < 6:
@@ -325,7 +322,8 @@ class DurakAdvisorController:
         rank = self.observation.trump_rank or _rank_to_engine(trump_rank)
         opponent_count = (
             self.observation.opponent_count
-            if self.observation.opponent_count is not None else opponent_count
+            if self.observation.opponent_count is not None
+            else opponent_count if opponent_count is not None else 6
         )
         if not hand:
             raise ValueError("Не вижу вашу руку. Убедитесь, что веер находится в кадре.")
@@ -335,8 +333,6 @@ class DurakAdvisorController:
             raise ValueError("Не распознана масть открытого козыря.")
         if not rank:
             raise ValueError("Не удалось распознать достоинство открытого козыря.")
-        if opponent_count is None:
-            raise ValueError("Не удалось автоматически определить количество карт соперника.")
         if not 0 <= opponent_count <= 36:
             raise ValueError("Распознанное количество карт соперника вне диапазона 0–36.")
 
@@ -732,13 +728,11 @@ class DurakAdvisorPanel:
         self.hand_var = tk.StringVar(value="—")
         self.table_var = tk.StringVar(value="—")
         self.trump_var = tk.StringVar(value="—")
-        self.opponent_var = tk.StringVar(value="—")
         self.stock_var = tk.StringVar(value="—")
         for title, variable in (
             ("ВАША РУКА", self.hand_var),
             ("СТОЛ", self.table_var),
             ("КОЗЫРЬ", self.trump_var),
-            ("КАРТЫ СОПЕРНИКА", self.opponent_var),
             ("КОЛОДА", self.stock_var),
         ):
             frame = tk.Frame(self.window, bg=card_bg)
@@ -766,7 +760,7 @@ class DurakAdvisorPanel:
 
         tk.Label(
             settings,
-            text="Козырь и карты соперника определяются автоматически.",
+            text="Козырь определяется автоматически.",
             bg=bg, fg=muted, justify="left", wraplength=330,
         ).pack(fill="x", padx=7, pady=5)
 
@@ -936,11 +930,6 @@ class DurakAdvisorPanel:
             else:
                 trump_text = f"МАСТЬ: {suit_name}"
         self.trump_var.set(trump_text)
-        self.opponent_var.set(
-            str(obs.opponent_count)
-            if obs.opponent_count is not None
-            else "НЕ РАСПОЗНАН"
-        )
 
         state = self.controller.state
         if state is None:
@@ -964,7 +953,6 @@ class DurakAdvisorPanel:
             state="normal" if state.table and state.phase == "defend" and state.defender == "opponent" else "disabled"
         )
 
-        self.opponent_var.set(str(state.opponent_count))
         self.stock_var.set(f"{state.deck_count} карт")
         self.status_var.set(self.controller.status)
         options = self.controller.recalculate()
