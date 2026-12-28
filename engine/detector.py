@@ -1292,8 +1292,16 @@ class ScreenCardDetector:
                         if not (-2 * scale <= horizontal_gap <= crop.shape[1] * 0.30):
                             continue
 
+                        # For a sideways corner index, the rank/suit order
+                        # determines the only upright rotation. Suit-left/rank-
+                        # right is a 90° CCW deskew; the reverse order is 270°.
+                        expected_angle = 90 if horizontal_gap >= 0 else 270
                         for suit_confidence, suit_value, suit_angle in suit_component["suit_scores"]:
-                            if suit_angle != rank_angle or suit_confidence < 0.40:
+                            if (
+                                suit_angle != rank_angle
+                                or rank_angle != expected_angle
+                                or suit_confidence < 0.40
+                            ):
                                 continue
                             score = (
                                 float(rank_confidence) * 0.55
