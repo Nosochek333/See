@@ -11,14 +11,12 @@ import cv2
 import numpy as np
 
 from .card_recognizer import CardRecognizer, warp_card
-from .config import VisionConfig
+from .config import DEFAULT_TRUMP_ROI, VisionConfig
 from .game_ui import detect_game_ui_state
 
 
-# Enlarged box around the exposed face-up trump on the latest repository
-# screenshot (image.png). Format: x1, y1, x2, y2, normalized to the frame.
-# The old narrow left-edge crop remains a fallback for the earlier layout.
-DURAK_CLICK_TRUMP_ROI = (0.22, 0.51, 0.40, 0.66)
+# Legacy box for older Durak.click layouts. The active ROI is loaded from
+# config.ini [trump_detection] and may be adjusted without editing Python.
 LEGACY_DURAK_CLICK_TRUMP_ROI = (0.032, 0.235, 0.067, 0.305)
 
 
@@ -857,6 +855,12 @@ class ScreenCardDetector:
     ) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
         """Read the sideways face-up trump card beside Durak.click's black deck."""
         height, width = frame.shape[:2]
+        configured_roi = tuple(getattr(
+            self.config, "trump_roi", DEFAULT_TRUMP_ROI
+        ))
+        legacy_fallback_enabled = bool(getattr(
+            self.config, "trump_roi_legacy_fallback", False
+        ))
         empty = {
             "detected": False, "suit": None, "rank": None,
             "confidence": 0.0, "rank_confidence": 0.0,
@@ -865,7 +869,8 @@ class ScreenCardDetector:
             "symbol_bbox": None, "rank_symbol_bbox": None,
             "rotation_degrees": None,
             "search_region": None,
-            "search_roi_normalized": list(DURAK_CLICK_TRUMP_ROI),
+            "search_roi_normalized": list(configured_roi),
+            "legacy_fallback_enabled": legacy_fallback_enabled,
         }
         if height < 80 or width < 80:
             empty["status"] = "frame_too_small"
@@ -879,19 +884,18 @@ class ScreenCardDetector:
             ay2 = max(ay1 + 1, min(height, int(round(height * ny2))))
             return ax1, ay1, ax2, ay2, frame[ay1:ay2, ax1:ax2]
 
-        x1, y1, x2, y2, crop = extract_roi(DURAK_CLICK_TRUMP_ROI)
+        x1, y1, x2, y2, crop = extract_roi(configured_roi)
         if crop.size == 0:
             return empty, {}
         hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
         hue, saturation, value = cv2.split(hsv)
         paper = (value >= 150) & (saturation <= 155)
         paper_ratio = float(paper.mean())
-        used_roi = DURAK_CLICK_TRUMP_ROI
+        used_roi = configured_roi
 
-        # Older screenshots place the deck at the far left. Try that small
-        # crop only when the enlarged, newly calibrated area contains no card
-        # face; this preserves support without widening every frame search.
-        if paper_ratio < 0.12:
+        # The old left-edge crop is opt-in. With it disabled, only the user's
+        # configured rectangle is ever analysed.
+        if legacy_fallback_enabled and paper_ratio < 0.12:
             legacy = extract_roi(LEGACY_DURAK_CLICK_TRUMP_ROI)
             legacy_crop = legacy[4]
             legacy_hsv = cv2.cvtColor(legacy_crop, cv2.COLOR_BGR2HSV)
