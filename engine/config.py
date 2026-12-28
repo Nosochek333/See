@@ -7,6 +7,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+DEFAULT_TRUMP_ROI = (0.22, 0.51, 0.40, 0.66)
+
+
 @dataclass(frozen=True)
 class VisionConfig:
     # Screen capture cadence; recognition runs through a bounded three-stage pipeline.
@@ -36,7 +39,6 @@ class VisionConfig:
 
 DEFAULT_HAND_ZONE = (0.08, 0.68, 0.92, 0.95)
 DEFAULT_TABLE_ZONE = (0.08, 0.28, 0.92, 0.68)
-DEFAULT_TRUMP_ROI = (0.22, 0.51, 0.40, 0.66)
 
 
 def _normalize_zone(value, default):
