@@ -215,6 +215,12 @@ class DurakClickProfileTests(unittest.TestCase):
             config = load_config(config_path)
         self.assertEqual(config.trump_roi, (0.03, 0.16, 0.08, 0.28))
 
+    def test_bundled_config_uses_the_lowered_trump_roi(self):
+        config_path = Path(__file__).resolve().parents[1] / "config.ini"
+        config = load_config(config_path)
+        self.assertEqual(config.trump_roi, (0.03, 0.224, 0.08, 0.392))
+        self.assertFalse(config.trump_roi_legacy_fallback)
+
     def test_partial_suit_shapes_match_the_visible_card_patterns(self):
         heart = np.zeros((80, 80), dtype=np.uint8)
         cv2.circle(heart, (24, 23), 20, 255, -1)
