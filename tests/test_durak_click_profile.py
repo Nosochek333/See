@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
+import numpy as np
 
 from engine.card_recognizer import CardRecognizer
 from engine.config import VisionConfig
@@ -120,6 +122,39 @@ class DurakClickProfileTests(unittest.TestCase):
         self.assertLessEqual(py2 - py1, int(frame.shape[0] * 0.07))
         self.assertEqual(ui["prompt"], "defend")
         self.assertTrue(ui["take_available"])
+
+    def test_latest_trump_roi_is_shifted_down_and_enlarged(self):
+        frame = np.zeros((780, 585, 3), dtype=np.uint8)
+        # Simulate the exposed light card face seen in the new root image.png.
+        cv2.rectangle(frame, (145, 420), (220, 495), (210, 210, 210), -1)
+        detector = ScreenCardDetector(self.recognizer, VisionConfig())
+        diagnostics, debug = detector._detect_durak_click_exposed_trump(frame)
+
+        expected = [
+            int(round(585 * 0.22)),
+            int(round(780 * 0.51)),
+            int(round(585 * 0.40)),
+            int(round(780 * 0.66)),
+        ]
+        self.assertEqual(diagnostics["search_region"], expected, diagnostics)
+        self.assertEqual(
+            debug["trump_durak_click_roi"].shape[:2],
+            (expected[3] - expected[1], expected[2] - expected[0]),
+        )
+
+    def test_opponent_hand_size_ocr_is_disabled(self):
+        from engine.advisor import extract_vision_observation
+
+        class NoOcrAllowed:
+            def classify_rank(self, _crop):
+                raise AssertionError("Opponent hand OCR must not run.")
+
+        frame = np.zeros((780, 585, 3), dtype=np.uint8)
+        result = SimpleNamespace(
+            frame=frame, frame_sequence=1, detections=[], diagnostics={},
+        )
+        observation = extract_vision_observation(result, NoOcrAllowed())
+        self.assertIsNone(observation.opponent_count)
 
     def test_status_prompt_selects_attacker_when_position_is_initialized(self):
         from engine.advisor import (
