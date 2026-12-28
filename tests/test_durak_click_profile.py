@@ -104,6 +104,23 @@ class DurakClickProfileTests(unittest.TestCase):
                 self.assertGreaterEqual(diagnostics["rank_confidence"], 0.68)
                 self.assertGreaterEqual(diagnostics["suit_confidence"], 0.40)
 
+    def test_trump_and_turn_search_windows_are_small_and_localized(self):
+        frame = self._read("screenshot-2026-12-27-22-52-33.png")
+        detector = ScreenCardDetector(self.recognizer, VisionConfig())
+        trump, _debug = detector._detect_trump_suit(frame)
+        ui = detect_game_ui_state(frame)
+
+        self.assertIsNotNone(trump["search_region"], trump)
+        tx1, ty1, tx2, ty2 = trump["search_region"]
+        self.assertLessEqual(tx2 - tx1, int(frame.shape[1] * 0.04))
+        self.assertLessEqual(ty2 - ty1, int(frame.shape[0] * 0.08))
+
+        px1, py1, px2, py2 = ui["prompt_region"]
+        self.assertLessEqual(px2 - px1, int(frame.shape[1] * 0.07))
+        self.assertLessEqual(py2 - py1, int(frame.shape[0] * 0.07))
+        self.assertEqual(ui["prompt"], "defend")
+        self.assertTrue(ui["take_available"])
+
     def test_status_prompt_selects_attacker_when_position_is_initialized(self):
         from engine.advisor import (
             CardObservation, DurakAdvisorController, VisionObservation,
