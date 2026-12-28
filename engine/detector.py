@@ -179,7 +179,7 @@ def _classify_partial_trump_suit(
         right_peak = peak_positions[-1]
         left_strength = float(projection[left_peak])
         right_strength = float(projection[right_peak])
-        if right_peak - left_peak >= max(3, int(round(closed.shape[1] * 0.25))):
+        if right_peak - left_peak >= max(3, int(round(closed.shape[1] * 0.14))):
             valley = projection[left_peak + 1:right_peak]
             if valley.size:
                 heart_valley_ratio = float(
@@ -899,10 +899,10 @@ class ScreenCardDetector:
         # Inspect the exact user-selected window first. If it contains a pale
         # card face but its glyphs are ambiguous, do not guess from elsewhere.
         durak_diag, durak_debug = self._detect_durak_click_exposed_trump(frame)
-        if durak_diag.get("detected"):
-            return durak_diag, durak_debug
-        if durak_diag.get("status") != "durak_click_trump_face_missing":
-            return durak_diag, durak_debug
+        # Durak.click has a dark deck. The older blue-deck fallback is unrelated
+        # to this layout and can replace a useful ROI diagnostic with a false
+        # low-confidence result from another part of the screen.
+        return durak_diag, durak_debug
 
         height, width = frame.shape[:2]
         diag: dict[str, Any] = {
@@ -1173,7 +1173,7 @@ class ScreenCardDetector:
 
         empty["search_region"] = [x1, y1, x2, y2]
         empty["search_roi_normalized"] = list(used_roi)
-        if paper_ratio < 0.12:
+        if paper_ratio < 0.045:
             empty["status"] = "durak_click_trump_face_missing"
             empty["paper_ratio"] = round(paper_ratio, 4)
             return empty, {
@@ -1433,6 +1433,9 @@ class ScreenCardDetector:
         if best_partial is not None:
             empty["partial_suit_candidates"] = partial_debug_metrics
 
+        if best_pair is None and best_partial is not None:
+            best_pair = best_partial
+
         if best_pair is None:
             empty["partial_suit_candidates"] = partial_debug_metrics
             empty["paper_ratio"] = round(paper_ratio, 4)
@@ -1475,6 +1478,7 @@ class ScreenCardDetector:
         result.update({
             "detected": True,
             "status": "detected_durak_click_face",
+            "recognition_method": result.get("suit_method", "rank_suit_templates"),
             "profile": "durak_click",
             "deck_back_bbox": [0, int(y1), int(width * 0.040), int(y2)],
             "paper_ratio": round(paper_ratio, 4),
