@@ -750,8 +750,13 @@ class CaptureWorker(threading.Thread):
             )
         elif trump:
             logger.info(
-                "КОЗЫРЬ не определён: %s",
+                "КОЗЫРЬ не определён: %s; paper=%.3f; ROI=%s; "
+                "partial_candidates=%s; components=%s",
                 trump.get("status", "unknown"),
+                float(trump.get("paper_ratio", 0.0)),
+                trump.get("search_region"),
+                len(trump.get("partial_suit_candidates", [])),
+                len(trump.get("component_candidates", [])),
             )
 
         fan = diag.get("fan_index", {})
