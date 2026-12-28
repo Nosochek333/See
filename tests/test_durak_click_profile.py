@@ -114,9 +114,9 @@ class DurakClickProfileTests(unittest.TestCase):
                 diagnostics, _debug = detector._detect_trump_suit(frame)
                 expected_region = [
                     int(round(frame.shape[1] * 0.03)),
-                    int(round(frame.shape[0] * 0.224)),
+                    int(round(frame.shape[0] * 0.16)),
                     int(round(frame.shape[1] * 0.08)),
-                    int(round(frame.shape[0] * 0.392)),
+                    int(round(frame.shape[0] * 0.28)),
                 ]
                 self.assertEqual(diagnostics["search_region"], expected_region, diagnostics)
                 self.assertEqual(
