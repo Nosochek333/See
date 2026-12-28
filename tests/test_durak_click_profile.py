@@ -132,6 +132,52 @@ class DurakClickProfileTests(unittest.TestCase):
                 self.assertGreaterEqual(diagnostics["rank_confidence"], 0.60)
                 self.assertGreaterEqual(diagnostics["suit_confidence"], 0.40)
 
+    def test_default_trump_roi_recognizes_real_game_screenshots(self):
+        config = load_config(Path(__file__).resolve().parents[1] / "config.ini")
+        detector = ScreenCardDetector(self.recognizer, config)
+        for name in (
+            "new.png",
+            "screenshot-2026-12-27-22-52-33.png",
+            "screenshot-2026-12-27-22-52-47.png",
+        ):
+            with self.subTest(screenshot=name):
+                diagnostics, _debug = detector._detect_trump_suit(self._read(name))
+                self.assertEqual(
+                    diagnostics["search_roi_normalized"],
+                    [0.03, 0.224, 0.08, 0.392],
+                )
+                self.assertTrue(diagnostics["detected"], diagnostics)
+                self.assertEqual(diagnostics["rank"], "7", diagnostics)
+                self.assertEqual(diagnostics["suit"], "H", diagnostics)
+                self.assertEqual(diagnostics["rotation_degrees"], 90, diagnostics)
+
+    def test_partial_shape_fallback_is_used_when_template_pairing_fails(self):
+        from unittest.mock import patch
+
+        config = load_config(Path(__file__).resolve().parents[1] / "config.ini")
+        detector = ScreenCardDetector(self.recognizer, config)
+        with patch.object(self.templates, "classify_suit", return_value=("?", 0.0)):
+            diagnostics, _debug = detector._detect_trump_suit(self._read("new.png"))
+
+        self.assertTrue(diagnostics["detected"], diagnostics)
+        self.assertEqual(diagnostics["rank"], "7", diagnostics)
+        self.assertEqual(diagnostics["suit"], "H", diagnostics)
+        self.assertEqual(diagnostics["recognition_method"], "partial_shape", diagnostics)
+
+    def test_dark_deck_roi_does_not_fall_through_to_legacy_blue_deck_search(self):
+        detector = ScreenCardDetector(self.recognizer, VisionConfig())
+        expected = {
+            "detected": False,
+            "status": "durak_click_trump_face_missing",
+            "search_region": [58, 242, 154, 423],
+        }
+        detector._detect_durak_click_exposed_trump = lambda _frame: (expected, {})
+        diagnostics, debug = detector._detect_trump_suit(
+            np.zeros((1079, 1919, 3), dtype=np.uint8)
+        )
+        self.assertIs(diagnostics, expected)
+        self.assertEqual(debug, {})
+
     def test_trump_and_turn_search_windows_are_small_and_localized(self):
         frame = self._read("screenshot-2026-12-27-22-52-33.png")
         detector = ScreenCardDetector(self.recognizer, VisionConfig())
