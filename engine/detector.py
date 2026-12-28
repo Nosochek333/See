@@ -1426,6 +1426,27 @@ class ScreenCardDetector:
             return empty, debug
 
         result = {**empty, **best_pair[1]}
+        result["component_candidates"] = [
+            {
+                "bbox": list(item["bbox"]),
+                "family": item["family"],
+                "rank": item["rank"],
+                "rank_confidence": round(float(item["rank_confidence"]), 4),
+                "rank_angle": int(item["rank_angle"]),
+                "suit": item["suit"],
+                "suit_confidence": round(float(item["suit_confidence"]), 4),
+                "suit_angle": int(item["suit_angle"]),
+                "rank_scores": [
+                    [round(float(score), 4), label, angle]
+                    for score, label, angle in item["rank_scores"]
+                ],
+                "suit_scores": [
+                    [round(float(score), 4), label, angle]
+                    for score, label, angle in item["suit_scores"]
+                ],
+            }
+            for item in all_debug_components
+        ]
         result.update({
             "detected": True,
             "status": "detected_durak_click_face",
