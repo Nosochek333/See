@@ -1,0 +1,39 @@
+name: package-project-v0.8.0
+
+on:
+  push:
+    branches: [package-v0.8.0]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout v0.8.0 source
+        uses: actions/checkout@v4
+        with:
+          ref: package-v0.8.0
+
+      - name: Build and verify ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(tr -d '\r\n' < VERSION)" = "0.8.0"
+          mkdir -p dist
+          git archive --format=zip --prefix=See_Durak_AI_v0.8.0/ HEAD \
+            -o dist/See_Durak_AI_v0.8.0.zip
+          test -s dist/See_Durak_AI_v0.8.0.zip
+          unzip -t dist/See_Durak_AI_v0.8.0.zip
+          unzip -Z1 dist/See_Durak_AI_v0.8.0.zip | grep -q 'tests/fixtures/durak_click/new.png'
+          unzip -Z1 dist/See_Durak_AI_v0.8.0.zip | grep -q 'tests/test_durak_click_profile.py'
+
+      - name: Upload project ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: See-Durak-AI-v0.8.0
+          path: dist/See_Durak_AI_v0.8.0.zip
+          if-no-files-found: error
+          retention-days: 7
