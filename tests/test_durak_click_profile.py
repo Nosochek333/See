@@ -10,7 +10,10 @@ import numpy as np
 
 from engine.card_recognizer import CardRecognizer
 from engine.config import VisionConfig, load_config
-from engine.detector import ScreenCardDetector
+from engine.detector import (
+    ScreenCardDetector,
+    _classify_partial_trump_suit,
+)
 from engine.game_ui import detect_game_ui_state
 from engine.template_bank import GlyphTemplateBank
 
@@ -118,10 +121,10 @@ class DurakClickProfileTests(unittest.TestCase):
 
         self.assertIsNotNone(trump["search_region"], trump)
         tx1, ty1, tx2, ty2 = trump["search_region"]
-        self.assertEqual(tx1, int(round(frame.shape[1] * 0.22)))
-        self.assertEqual(ty1, int(round(frame.shape[0] * 0.51)))
-        self.assertEqual(tx2, int(round(frame.shape[1] * 0.40)))
-        self.assertEqual(ty2, int(round(frame.shape[0] * 0.66)))
+        self.assertEqual(tx1, int(round(frame.shape[1] * 0.03)))
+        self.assertEqual(ty1, int(round(frame.shape[0] * 0.16)))
+        self.assertEqual(tx2, int(round(frame.shape[1] * 0.08)))
+        self.assertEqual(ty2, int(round(frame.shape[0] * 0.28)))
 
         px1, py1, px2, py2 = ui["prompt_region"]
         self.assertLessEqual(px2 - px1, int(frame.shape[1] * 0.07))
@@ -131,16 +134,16 @@ class DurakClickProfileTests(unittest.TestCase):
 
     def test_latest_trump_roi_is_shifted_down_and_enlarged(self):
         frame = np.zeros((780, 585, 3), dtype=np.uint8)
-        # Simulate the exposed light card face seen in the new root image.png.
-        cv2.rectangle(frame, (145, 420), (220, 495), (210, 210, 210), -1)
+        # Simulate the exposed light card face inside the user-calibrated ROI.
+        cv2.rectangle(frame, (22, 140), (44, 205), (210, 210, 210), -1)
         detector = ScreenCardDetector(self.recognizer, VisionConfig())
         diagnostics, debug = detector._detect_durak_click_exposed_trump(frame)
 
         expected = [
-            int(round(585 * 0.22)),
-            int(round(780 * 0.51)),
-            int(round(585 * 0.40)),
-            int(round(780 * 0.66)),
+            int(round(585 * 0.03)),
+            int(round(780 * 0.16)),
+            int(round(585 * 0.08)),
+            int(round(780 * 0.28)),
         ]
         self.assertEqual(diagnostics["search_region"], expected, diagnostics)
         self.assertEqual(
@@ -170,13 +173,57 @@ class DurakClickProfileTests(unittest.TestCase):
         diagnostics, _debug = detector._detect_durak_click_exposed_trump(frame)
         self.assertEqual(
             diagnostics["search_region"],
-            [58, 156, 410, 624],
+            [58, 125, 410, 218],
         )
         self.assertEqual(
             diagnostics["search_roi_normalized"],
             [0.10, 0.20, 0.70, 0.80],
         )
         self.assertFalse(diagnostics["legacy_fallback_enabled"])
+
+    def test_reversed_y_coordinates_are_sorted_for_trump_roi(self):
+        with TemporaryDirectory() as temporary:
+            config_path = Path(temporary) / "config.ini"
+            config_path.write_text(
+                "[trump_detection]\n"
+                "roi_x1 = 0.03\n"
+                "roi_y1 = 0.28\n"
+                "roi_x2 = 0.08\n"
+                "roi_y2 = 0.16\n"
+                "legacy_fallback = false\n",
+                encoding="utf-8",
+            )
+            config = load_config(config_path)
+        self.assertEqual(config.trump_roi, (0.03, 0.16, 0.08, 0.28))
+
+    def test_partial_suit_shapes_use_visible_petals_and_ink_colour(self):
+        heart = np.zeros((80, 80), dtype=np.uint8)
+        cv2.circle(heart, (24, 23), 20, 255, -1)
+        cv2.circle(heart, (56, 23), 20, 255, -1)
+        cv2.fillConvexPoly(
+            heart, np.asarray([[5, 30], [75, 30], [40, 78]], dtype=np.int32), 255
+        )
+
+        clubs = np.zeros((80, 80), dtype=np.uint8)
+        for centre in ((40, 17), (20, 38), (60, 38)):
+            cv2.circle(clubs, centre, 18, 255, -1)
+        cv2.rectangle(clubs, (34, 45), (46, 76), 255, -1)
+
+        diamond = np.zeros((80, 80), dtype=np.uint8)
+        cv2.fillConvexPoly(
+            diamond, np.asarray([[40, 5], [75, 40], [40, 75], [5, 40]], dtype=np.int32), 255
+        )
+
+        spade = np.zeros((80, 80), dtype=np.uint8)
+        cv2.fillConvexPoly(
+            spade, np.asarray([[40, 5], [74, 48], [6, 48]], dtype=np.int32), 255
+        )
+        cv2.rectangle(spade, (34, 46), (46, 77), 255, -1)
+
+        self.assertEqual(_classify_partial_trump_suit(heart, "red")[0], "H")
+        self.assertEqual(_classify_partial_trump_suit(clubs, "black")[0], "C")
+        self.assertEqual(_classify_partial_trump_suit(diamond, "red")[0], "D")
+        self.assertEqual(_classify_partial_trump_suit(spade, "black")[0], "S")
 
     def test_opponent_hand_size_ocr_is_disabled(self):
         from engine.advisor import extract_vision_observation
