@@ -20,6 +20,161 @@ from .game_ui import detect_game_ui_state
 LEGACY_DURAK_CLICK_TRUMP_ROI = (0.032, 0.235, 0.067, 0.305)
 
 
+def _rotate_bbox_ccw(
+    bbox: tuple[int, int, int, int],
+    image_shape: tuple[int, int],
+    angle: int,
+) -> tuple[int, int, int, int]:
+    """Rotate an exclusive xyxy box using the same convention as np.rot90."""
+    x1, y1, x2, y2 = bbox
+    height, width = image_shape[:2]
+    points = (
+        (x1, y1), (max(x1, x2 - 1), y1),
+        (x1, max(y1, y2 - 1)), (max(x1, x2 - 1), max(y1, y2 - 1)),
+    )
+    k = (angle // 90) % 4
+    rotated = []
+    for x, y in points:
+        if k == 1:
+            rotated.append((y, width - 1 - x))
+        elif k == 2:
+            rotated.append((width - 1 - x, height - 1 - y))
+        elif k == 3:
+            rotated.append((height - 1 - y, x))
+        else:
+            rotated.append((x, y))
+    xs = [point[0] for point in rotated]
+    ys = [point[1] for point in rotated]
+    return min(xs), min(ys), max(xs) + 1, max(ys) + 1
+
+
+def _projection_peaks(mask: np.ndarray) -> tuple[int, list[int], np.ndarray]:
+    """Count separated rounded lobes in a binary suit silhouette."""
+    if mask is None or mask.size == 0:
+        return 0, [], np.zeros(0, dtype=np.float32)
+    projection = np.count_nonzero(mask, axis=0).astype(np.float32)
+    if projection.size >= 5:
+        kernel = np.ones(5, dtype=np.float32) / 5.0
+        projection = np.convolve(projection, kernel, mode="same")
+    peak_limit = float(projection.max(initial=0.0))
+    if peak_limit <= 0:
+        return 0, [], projection
+    min_strength = max(1.0, peak_limit * 0.22)
+    min_gap = max(2, int(round(mask.shape[1] * 0.16)))
+    candidates = [
+        index for index in range(1, max(1, len(projection) - 1))
+        if projection[index] >= min_strength
+        and projection[index] >= projection[index - 1]
+        and projection[index] >= projection[index + 1]
+    ]
+    peaks: list[int] = []
+    for index in sorted(candidates, key=lambda item: projection[item], reverse=True):
+        if all(abs(index - old) >= min_gap for old in peaks):
+            peaks.append(index)
+    peaks.sort()
+    return len(peaks), peaks, projection
+
+
+def _classify_partial_trump_suit(
+    suit_mask: np.ndarray, family: str
+) -> tuple[str | None, float, dict[str, Any]]:
+    """Classify a partly covered suit pip from colour and its visible silhouette.
+
+    The rank has already supplied the card orientation. Red hearts retain two
+    rounded lobes and a central cleft; red diamonds are angular. Clubs retain
+    three petal fragments (which may be disconnected); other black silhouettes
+    are treated as spades. Very small/blank crops remain unknown.
+    """
+    if suit_mask is None or suit_mask.size == 0:
+        return None, 0.0, {"reason": "empty_suit_crop"}
+    binary = (suit_mask > 0).astype(np.uint8) * 255
+    count, labels, stats, _centres = cv2.connectedComponentsWithStats(binary, 8)
+    clean = np.zeros_like(binary)
+    visible_components = 0
+    visible_area = 0
+    minimum_area = max(2, int(binary.size * 0.0015))
+    for component_id in range(1, count):
+        area = int(stats[component_id, cv2.CC_STAT_AREA])
+        if area < minimum_area:
+            continue
+        clean[labels == component_id] = 255
+        visible_components += 1
+        visible_area += area
+
+    if visible_area < max(7, int(binary.size * 0.012)):
+        return None, 0.0, {
+            "reason": "too_few_visible_ink_pixels",
+            "visible_area": visible_area,
+            "components": visible_components,
+        }
+
+    # Close only hairline gaps. A club's three lobes remain separately countable
+    # unless they are visibly touching; the projection then catches the lobes.
+    closed = cv2.morphologyEx(
+        clean, cv2.MORPH_CLOSE,
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)),
+        iterations=1,
+    )
+    peaks, peak_positions, projection = _projection_peaks(closed)
+    contour_list, _hierarchy = cv2.findContours(
+        closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+    )
+    largest = max(contour_list, key=cv2.contourArea) if contour_list else None
+    polygon_vertices = 0
+    solidity = 0.0
+    aspect = 0.0
+    if largest is not None:
+        perimeter = cv2.arcLength(largest, True)
+        approx = cv2.approxPolyDP(largest, max(1.0, perimeter * 0.035), True)
+        polygon_vertices = len(approx)
+        area = float(cv2.contourArea(largest))
+        hull_area = float(cv2.contourArea(cv2.convexHull(largest)))
+        solidity = area / max(1.0, hull_area)
+        _x, _y, box_w, box_h = cv2.boundingRect(largest)
+        aspect = box_w / max(1.0, float(box_h))
+
+    # Heart: two visible rounded lobes with a valley between them in the upper
+    # silhouette. If only one half remains visible, the red angular fallback
+    # deliberately stays conservative rather than guessing a heart.
+    heart_cleft = False
+    if len(peak_positions) >= 2:
+        left_peak, right_peak = peak_positions[0], peak_positions[-1]
+        if right_peak - left_peak >= max(3, closed.shape[1] * 0.25):
+            valley = int(round((left_peak + right_peak) * 0.5))
+            low = max(0, valley - 1)
+            high = min(len(projection), valley + 2)
+            centre_value = float(np.min(projection[low:high])) if high > low else 0.0
+            l_value = float(projection[left_peak])
+            r_value = float(projection[right_peak])
+            heart_cleft = centre_value <= min(l_value, r_value) * 0.82
+
+    if family == "red":
+        if heart_cleft and peaks >= 2:
+            suit, confidence, rule = "H", 0.78, "two_heart_lobes_and_cleft"
+        else:
+            # The user-confirmed exposed red diamond pip remains angular and
+            # fully visible even when the rest of the card face is covered.
+            suit, confidence, rule = "D", 0.73, "red_angular_pip"
+    else:
+        if visible_components >= 3 or peaks >= 3:
+            suit, confidence, rule = "C", 0.76, "three_club_petals"
+        else:
+            suit, confidence, rule = "S", 0.73, "black_spade_triangle"
+
+    return suit, confidence, {
+        "rule": rule,
+        "visible_area": visible_area,
+        "components": visible_components,
+        "projection_peaks": peaks,
+        "peak_positions": peak_positions,
+        "polygon_vertices": polygon_vertices,
+        "solidity": round(solidity, 4),
+        "aspect": round(aspect, 4),
+        "heart_cleft": heart_cleft,
+        "ink_pixels": int(np.count_nonzero(closed)),
+    }
+
+
 @dataclass(frozen=True)
 class CardDetection:
     rank: str
