@@ -139,12 +139,25 @@ def extract_vision_observation(result, templates=None) -> VisionObservation:
     if observation.take_available:
         observation.warnings.append("На экране доступна кнопка «Беру».")
     trump = diagnostics.get("trump", {}) or {}
-    observation.trump_suit = _suit_to_engine(trump.get("suit") or "")
-    observation.trump_rank = _rank_to_engine(trump.get("rank") or "")
-    observation.trump_confidence = min(
-        float(trump.get("confidence", 0.0) or 0.0),
-        float(trump.get("rank_confidence", trump.get("confidence", 0.0)) or 0.0),
+    # Never seed the rules engine with a weak template guess. The detector
+    # may expose a candidate for diagnostics, but a suit below 60% is not a
+    # reliable game-state fact.
+    trump_detected = bool(trump.get("detected", True))
+    suit_confidence = float(
+        trump.get("suit_confidence", trump.get("confidence", 0.0)) or 0.0
     )
+    rank_confidence = float(
+        trump.get("rank_confidence", trump.get("confidence", 0.0)) or 0.0
+    )
+    observation.trump_suit = (
+        _suit_to_engine(trump.get("suit") or "")
+        if trump_detected and suit_confidence >= 0.60 else None
+    )
+    observation.trump_rank = (
+        _rank_to_engine(trump.get("rank") or "")
+        if trump_detected and rank_confidence >= 0.60 else None
+    )
+    observation.trump_confidence = min(suit_confidence, rank_confidence)
     if not observation.trump_suit:
         observation.warnings.append("Масть открытого козыря пока не распознана.")
     elif not observation.trump_rank:
@@ -180,6 +193,9 @@ class DurakAdvisorController:
         self._last_hand: set[Card] = set()
         self._last_table: set[Card] = set()
         self._awaiting_table_clear = False
+        # A rejected visual event must not be replayed and logged on every
+        # tracked frame while the same false/ambiguous card remains visible.
+        self._failed_visual_actions: set[tuple[Any, ...]] = set()
 
     def update_observation(self, observation: VisionObservation) -> None:
         self.observation = observation
@@ -485,16 +501,27 @@ class DurakAdvisorController:
     def _apply_visible_action(self, actor: str, action: str, card: Card) -> None:
         if self.state is None:
             return
+        failure_key = (
+            actor, action, str(card), self._position_key()
+        )
+        if failure_key in self._failed_visual_actions:
+            return
         try:
             apply_command(
                 self.state,
                 ParsedCommand(actor, action, str(card)),
                 draw_input=lambda count, _must_include: [],
             )
+            self._failed_visual_actions.clear()
             self.status = f"Зафиксировано: {'вы' if actor == 'you' else 'соперник'} — {card}."
         except ValueError as exc:
+            self._failed_visual_actions.add(failure_key)
+            if len(self._failed_visual_actions) > 64:
+                self._failed_visual_actions.clear()
+                self._failed_visual_actions.add(failure_key)
             self.status = f"Нужна проверка хода {card}: {exc}"
             logger.info("Визуальный ход не применён: %s", exc)
+            return
         self.recalculate()
 
     def confirm_pass(self) -> None:
