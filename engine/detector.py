@@ -2258,7 +2258,10 @@ class ScreenCardDetector:
             # The far-right index can be strongly occluded by the adjacent
             # card. Keep its weaker-but-geometrically-valid pair for review;
             # the advisor still warns on low confidence.
-            minimum_pair_score = 0.58 if pair.get("far_right_pair") else 0.68
+            minimum_pair_score = (
+                0.78 if search_zone == "table"
+                else 0.58 if pair.get("far_right_pair") else 0.68
+            )
             if score < minimum_pair_score:
                 continue
             pair_options.append({
@@ -2283,8 +2286,11 @@ class ScreenCardDetector:
         pair_options.sort(key=lambda item: item["score"], reverse=True)
         # The target game deals six cards to the player. Keep only the best
         # six globally compatible rank/suit pairs, not every alternate guess.
+        # A hand contains six cards, but a Durak table can contain up to
+        # six attack/defense pairs. Do not silently truncate table recovery
+        # to the hand-size limit.
         selected_pair_options = self._select_non_conflicting_pairs(
-            pair_options, max_pairs=6
+            pair_options, max_pairs=12 if search_zone == "table" else 6
         )
         fan_detections: list[CardDetection] = []
         pair_reports: list[dict[str, Any]] = []
@@ -2298,7 +2304,11 @@ class ScreenCardDetector:
             rank_conf = float(option["rank_confidence"])
             suit_conf = float(option["suit_confidence"])
             confidence = float(np.sqrt(max(0.0, rank_conf * suit_conf)))
-            if rank == "?" or suit == "?" or confidence < max(0.58, self.config.min_confidence - 0.08):
+            minimum_detection_confidence = max(
+                0.68 if search_zone == "table" else 0.58,
+                self.config.min_confidence - 0.08,
+            )
+            if rank == "?" or suit == "?" or confidence < minimum_detection_confidence:
                 rejected_pairs += 1
                 continue
 
