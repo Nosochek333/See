@@ -154,6 +154,135 @@ class CardRecognizer:
         suit, confidence = self.templates.classify_suit(crop, allowed=allowed_suits)
         return suit, confidence, red_ratio
 
+    def _recognize_central_ten(self, crop: np.ndarray | None) -> tuple[str, float] | None:
+        """Recognize the two printed glyphs of a central '10' as one card rank.
+
+        A whole-glyph HOG comparison can confuse the compressed two-digit
+        shape with Q/Д. This path requires the characteristic structure:
+        a narrow left-hand '1' plus a closed, oval zero to its right.
+        """
+        if crop is None or crop.size == 0:
+            return None
+
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
+        gray = cv2.GaussianBlur(gray, (3, 3), 0)
+        _, mask = cv2.threshold(
+            gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU
+        )
+        total_ink = int(np.count_nonzero(mask))
+        if total_ink < 12:
+            return None
+
+        count, labels, stats, _centers = cv2.connectedComponentsWithStats(mask, 8)
+        min_area = max(4, int(round(total_ink * 0.012)))
+        components: list[dict[str, int]] = []
+        for component_id in range(1, count):
+            x, y, width, height, area = (
+                int(value) for value in stats[component_id]
+            )
+            if area < min_area or width < 2 or height < max(5, int(crop.shape[0] * 0.28)):
+                continue
+            components.append({
+                "id": component_id, "x": x, "y": y,
+                "w": width, "h": height, "area": area,
+            })
+
+        if len(components) < 2:
+            return None
+
+        # A zero is a single connected glyph with an enclosed counter.
+        zero_candidates: list[tuple[dict[str, int], float]] = []
+        for component in components:
+            x, y, width, height = (
+                component["x"], component["y"], component["w"], component["h"]
+            )
+            component_mask = np.where(
+                labels[y:y + height, x:x + width] == component["id"],
+                255, 0,
+            ).astype(np.uint8)
+            contours, hierarchy = cv2.findContours(
+                component_mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE
+            )
+            if hierarchy is None or not contours:
+                continue
+            children = [
+                index for index, relation in enumerate(hierarchy[0])
+                if int(relation[3]) >= 0
+            ]
+            if len(children) not in (1, 2):
+                continue
+
+            outer_area = max(
+                (cv2.contourArea(contours[index])
+                 for index, relation in enumerate(hierarchy[0])
+                 if int(relation[3]) < 0),
+                default=0.0,
+            )
+            hole_area = sum(cv2.contourArea(contours[index]) for index in children)
+            hole_ratio = hole_area / max(1.0, outer_area)
+            aspect = width / max(1.0, float(height))
+            if not (0.32 <= aspect <= 1.20 and 0.07 <= hole_ratio <= 0.72):
+                continue
+            zero_candidates.append((component, hole_ratio))
+
+        for zero, _hole_ratio in sorted(
+            zero_candidates, key=lambda item: item[0]["area"], reverse=True
+        ):
+            zx, zy, zw, zh = (
+                zero["x"], zero["y"], zero["w"], zero["h"]
+            )
+            left_components = [
+                item for item in components
+                if item["id"] != zero["id"]
+                and item["x"] + item["w"] <= zx + 1
+            ]
+            if not left_components:
+                continue
+
+            lx = min(item["x"] for item in left_components)
+            ly = min(item["y"] for item in left_components)
+            lx2 = max(item["x"] + item["w"] for item in left_components)
+            ly2 = max(item["y"] + item["h"] for item in left_components)
+            lw, lh = lx2 - lx, ly2 - ly
+            gap = zx - lx2
+            vertical_overlap = max(
+                0, min(ly2, zy + zh) - max(ly, zy)
+            ) / max(1.0, float(min(lh, zh)))
+            center_offset = abs((ly + ly2) - (zy + zy + zh * 2)) / 2.0
+
+            # Q/Д is normally one connected glyph. Requiring a separate,
+            # full-height narrow '1' to the left of the oval zero avoids
+            # interpreting a broken tail or a letter counter as the digit 1.
+            if not (
+                0.58 <= lh / max(1.0, float(zh)) <= 1.42
+                and lw <= 0.78 * zh
+                and -1 <= gap <= 0.42 * zh
+                and vertical_overlap >= 0.62
+                and center_offset <= 0.22 * zh
+            ):
+                continue
+
+            left_mask = np.zeros_like(mask)
+            for item in left_components:
+                left_mask[labels == item["id"]] = 255
+            left_crop = np.full(
+                (lh + 4, lw + 4), 255, dtype=np.uint8
+            )
+            left_crop[2:2 + lh, 2:2 + lw][
+                left_mask[ly:ly2, lx:lx2] > 0
+            ] = 0
+            left_rank, left_confidence = self.templates.classify_rank(left_crop)
+            if left_rank != "1" or left_confidence < 0.42:
+                continue
+
+            # The geometry is the decisive evidence; the known '1' template
+            # is an independent check. Keep confidence conservative instead
+            # of inheriting the misleading whole-glyph Q score.
+            rank_confidence = min(0.92, 0.55 + 0.35 * float(left_confidence))
+            return "10", rank_confidence
+
+        return None
+
     def recognize(self, card_image: np.ndarray, *, profile: str = "standard") -> CardRecognition:
         """Recognize corner indices in both common card-index layouts.
 
@@ -193,9 +322,13 @@ class CardRecognizer:
             )
             if central_suit_crop is None:
                 central_suit_crop = central_suit_region
-            rank, rank_confidence = self.templates.classify_rank(
-                central_rank_crop
-            )
+            ten_match = self._recognize_central_ten(central_rank_crop)
+            if ten_match is not None:
+                rank, rank_confidence = ten_match
+            else:
+                rank, rank_confidence = self.templates.classify_rank(
+                    central_rank_crop
+                )
             rank_family = self._color_family(central_rank_crop)
             suit, suit_confidence, _ratio = self._classify_suit_crop(
                 central_suit_crop,

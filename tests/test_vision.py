@@ -434,6 +434,42 @@ class VisionTests(unittest.TestCase):
         self.assertTrue(selected)
         self.assertEqual(selected[0]["recognition_status"], "recognized")
 
+    def test_durak_click_central_rank_distinguishes_ten_from_queen(self):
+        fonts = self.bank.discover_fonts(limit=90)
+        preferred_names = {
+            "dejavusans.ttf", "liberationsans-regular.ttf", "arial.ttf",
+        }
+        selected_fonts = [
+            path for path in fonts
+            if path.name.lower() in preferred_names
+        ][:3]
+        if not selected_fonts:
+            selected_fonts = fonts[:1]
+        self.assertTrue(selected_fonts)
+
+        recognizer = CardRecognizer(self.bank)
+        for font_path in selected_fonts:
+            rank_font = ImageFont.truetype(str(font_path), 72)
+            suit_font = ImageFont.truetype(str(font_path), 82)
+            for rank in ("10", "Q", "9", "J"):
+                with self.subTest(font=font_path.name, rank=rank):
+                    card = Image.new("RGB", (200, 280), (250, 250, 250))
+                    draw = ImageDraw.Draw(card)
+                    rank_box = draw.textbbox((0, 0), rank, font=rank_font)
+                    rank_width = rank_box[2] - rank_box[0]
+                    rank_x = (200 - rank_width) // 2 - rank_box[0]
+                    draw.text((rank_x, 34), rank, font=rank_font, fill=(190, 15, 15))
+                    suit_box = draw.textbbox((0, 0), "♥", font=suit_font)
+                    suit_width = suit_box[2] - suit_box[0]
+                    suit_x = (200 - suit_width) // 2 - suit_box[0]
+                    draw.text((suit_x, 145), "♥", font=suit_font, fill=(190, 15, 15))
+                    bgr = cv2.cvtColor(np.asarray(card), cv2.COLOR_RGB2BGR)
+
+                    result = recognizer.recognize(bgr, profile="durak_click")
+                    self.assertEqual(result.rank, rank, msg=str(result))
+                    self.assertEqual(result.suit, "H", msg=str(result))
+                    self.assertGreaterEqual(result.rank_confidence, 0.55)
+
     def test_recognizes_all_52_synthetic_card_indices(self):
         fonts = self.bank.discover_fonts(limit=90)
         font_path = next((p for p in fonts if p.name == "DejaVuSans.ttf"), fonts[0])
