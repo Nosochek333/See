@@ -95,6 +95,11 @@ class DurakClickProfileTests(unittest.TestCase):
         for diagnostics in (opening_diag, defending_diag, your_turn_diag):
             self.assertTrue(diagnostics["fan_index"]["enabled"])
             self.assertEqual(diagnostics["fan_index"]["index_edge_background"], "dark_canvas")
+            self.assertEqual(
+                diagnostics["fan_index"].get("skipped_reason"),
+                "six_full_hand_cards_recognized",
+                diagnostics["fan_index"],
+            )
 
     def test_durak_click_exposed_trump_is_read_from_dark_deck(self):
         detector = ScreenCardDetector(
