@@ -1,4 +1,4 @@
-# Card Screen Vision + Durak AI v0.8.8
+# Card Screen Vision + Durak AI v0.8.9
 
 Два режима одной программы для локальной игры в «Дурака» без ставок:
 
@@ -136,6 +136,14 @@ start.bat         запуск в Windows
 
 The configured Durak.click ROI is authoritative. When template pairing cannot identify the rank and suit together, the detector now uses the partial-shape classifier; this fallback is no longer calculated and then discarded. The red heart contour accepts the close two-lobe shape visible on the half-covered sideways card. The face-presence threshold is reduced so a narrow exposed paper area can still be analysed. The unrelated legacy blue-deck detector is not used as a fallback for the dark Durak.click deck.
 
+
+
+
+## v0.8.9 — stable live recognition
+
+- Skip the expensive hand-index recovery pass when all six hand cards are already recognized from their full card faces. This avoids redundant OCR and prevents weaker edge fragments from replacing correct full-card labels.
+- Require stronger suit-template confidence for the exposed trump; weak candidates remain unknown instead of being passed into the rules engine.
+- A rejected visual play is remembered for the current game position, so the same invalid event is not retried and logged on every tracked frame.
 
 ## v0.8.8 — exposed trump face segmentation
 
