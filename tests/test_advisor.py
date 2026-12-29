@@ -56,6 +56,28 @@ class AdvisorMappingTests(unittest.TestCase):
         self.assertEqual(observation.frame_sequence, 15)
 
 
+    def test_weak_trump_suit_is_not_used_to_initialize_game_state(self):
+        frame = __import__("numpy").zeros((720, 1280, 3), dtype="uint8")
+        result = SimpleNamespace(
+            frame=frame,
+            frame_sequence=17,
+            detections=[],
+            diagnostics={
+                "trump": {
+                    "detected": True,
+                    "suit": "C",
+                    "rank": "K",
+                    "confidence": 0.557,
+                    "suit_confidence": 0.557,
+                    "rank_confidence": 0.82,
+                }
+            },
+        )
+        observation = extract_vision_observation(result)
+        self.assertIsNone(observation.trump_suit)
+        self.assertEqual(observation.trump_rank, "к")
+
+
 class AdvisorStateTests(unittest.TestCase):
     def setUp(self):
         self.controller = DurakAdvisorController()
@@ -125,6 +147,28 @@ class AdvisorStateTests(unittest.TestCase):
         self.assertEqual(state.table[1].attack, Card("6", "ч"))
         self.assertEqual(state.opponent_count, 4)
         self.assertIn(Card("6", "ч"), state.opponent_played)
+
+    def test_rejected_visual_action_is_not_retried_for_same_position(self):
+        attack = CardObservation(
+            Card("10", "п"), 0.95, (500, 300, 560, 420), None
+        )
+        self.controller.update_observation(VisionObservation(
+            hand=list(self.hand), table=[attack],
+            trump_suit="к", trump_rank="к", opponent_count=5,
+            opponent_count_confidence=0.95, frame_sequence=1,
+        ))
+        state = self.controller.initialize(
+            trump_rank="к", opponent_count=5, deck_size=36,
+            deck_count=12, variant="throw", attacker="opponent",
+        )
+        impossible = Card("7", "ч")
+        self.controller._apply_visible_action("opponent", "attack", impossible)
+        first_status = self.controller.status
+        self.controller._apply_visible_action("opponent", "attack", impossible)
+        self.assertEqual(self.controller.status, first_status)
+        self.assertEqual(len(state.table), 1)
+        self.assertEqual(len(self.controller._failed_visual_actions), 1)
+
 
     def test_observed_card_leaving_my_hand_and_appearing_on_table_is_my_attack(self):
         self.controller.update_observation(VisionObservation(
