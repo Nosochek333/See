@@ -1365,7 +1365,7 @@ class ScreenCardDetector:
                             if (
                                 suit_angle != rank_angle
                                 or rank_angle != expected_angle
-                                or suit_confidence < 0.40
+                                or suit_confidence < 0.60
                             ):
                                 continue
                             score = (
@@ -2853,9 +2853,35 @@ class ScreenCardDetector:
         debug_masks.update(trump_debug)
         diagnostics["game_ui"] = detect_game_ui_state(frame)
 
-        fan_results, fan_diagnostics, fan_debug = self._detect_fan_indices(
-            frame, green_bounds_full, [], executor=executor, search_zone="hand"
-        )
+        full_hand_cards = {
+            (item.rank, item.suit) for item in results if item.zone == "hand"
+        }
+        if len(full_hand_cards) >= 6:
+            # The hand is already complete from full-card OCR. Running the
+            # index-pair solver again only re-discovers the same six cards,
+            # costs hundreds of milliseconds, and can replace sound labels
+            # with weaker guesses from tiny edge fragments.
+            fan_results = []
+            fan_diagnostics = {
+                "enabled": True,
+                "zone": "hand",
+                "components": 0,
+                "geometric_hypotheses": 0,
+                "selected_pairs": 0,
+                "accepted": 0,
+                "rejected": 0,
+                "classification_ms": 0.0,
+                "expected_hand_cards": 6,
+                "missing_hand_cards": 0,
+                "hand_complete": True,
+                "skipped_reason": "six_full_hand_cards_recognized",
+                "candidates": [],
+            }
+            fan_debug = {}
+        else:
+            fan_results, fan_diagnostics, fan_debug = self._detect_fan_indices(
+                frame, green_bounds_full, [], executor=executor, search_zone="hand"
+            )
         diagnostics["fan_index"] = fan_diagnostics
         debug_masks.update(fan_debug)
 
