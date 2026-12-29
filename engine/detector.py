@@ -1365,7 +1365,7 @@ class ScreenCardDetector:
                             if (
                                 suit_angle != rank_angle
                                 or rank_angle != expected_angle
-                                or suit_confidence < 0.60
+                                or suit_confidence < 0.40
                             ):
                                 continue
                             score = (
