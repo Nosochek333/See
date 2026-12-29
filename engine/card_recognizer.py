@@ -248,7 +248,7 @@ class CardRecognizer:
             vertical_overlap = max(
                 0, min(ly2, zy + zh) - max(ly, zy)
             ) / max(1.0, float(min(lh, zh)))
-            center_offset = abs((ly + ly2) - (zy + zy + zh * 2)) / 2.0
+            center_offset = abs((ly + ly2) - (2 * zy + zh)) / 2.0
 
             # Q/Д is normally one connected glyph. Requiring a separate,
             # full-height narrow '1' to the left of the oval zero avoids
